@@ -1,4 +1,4 @@
-# FreshCut
+# Chickit
 
 Fresh chicken ordering for a local butcher in India. Customers order from their phone
 without an account and pay cash or UPI to the rider at the door. The butcher sees
