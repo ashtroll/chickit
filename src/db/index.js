@@ -29,4 +29,4 @@ function openDatabase(dataDir, logger) {
   return { db, uploadsDir, dbFile };
 }
 
-module.exports = { openDatabase, ensureDataDirs };
+module.exports = { openDatabase };

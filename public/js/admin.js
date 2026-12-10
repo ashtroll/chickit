@@ -7,6 +7,7 @@ const MAX_IMAGE_BYTES = 5 * 1024 * 1024;
 const IMAGE_TYPES = ['image/jpeg', 'image/png', 'image/webp'];
 
 let active = false;
+let awaitingLogin = false;
 let call = null;
 let tabs = null;
 let dashPoller = null;
@@ -195,10 +196,6 @@ function renderOrdersTab() {
 }
 
 // ---------------- Products ----------------
-async function loadProducts() {
-  products = await call('/api/products');
-}
-
 function productForm(product = null) {
   const isEdit = Boolean(product);
   const categories = [...new Set(products.map((p) => p.category))];
@@ -266,7 +263,6 @@ function productForm(product = null) {
   form.addEventListener('submit', async (event) => {
     event.preventDefault();
     alertBox.hidden = true;
-    const fd = new FormData();
     const errors = {};
     const name = form.elements.name.value.trim();
     const category = form.elements.category.value.trim();
@@ -279,6 +275,7 @@ function productForm(product = null) {
       first.focus();
       return;
     }
+    const fd = new FormData();
     fd.set('name', name);
     fd.set('category', category);
     fd.set('pricePerKg', price);
@@ -342,7 +339,7 @@ async function renderProductsTab() {
   const host = panel();
   host.replaceChildren(el('p', { class: 'empty-state' }, 'Loading products…'));
   try {
-    await loadProducts();
+    products = await call('/api/products');
   } catch (err) {
     if (err.status !== 401) host.replaceChildren(el('p', { class: 'notice notice--error' }, err.message), el('button', { type: 'button', class: 'btn btn--dark', text: 'Try again', onclick: renderProductsTab }));
     return;
@@ -387,7 +384,7 @@ async function renderProductsTab() {
 
 // ---------------- Lifecycle ----------------
 function onExpired() {
-  if (!active) return;
+  if (!active || awaitingLogin) return; // a second 401 while the login screen is already up
   stopAdmin();
   startAdmin('Your session has ended. Please log in again.');
 }
@@ -408,7 +405,9 @@ export async function startAdmin(message = '') {
   active = true;
   call = staffApi(ROLE, onExpired);
   if (!getToken(ROLE)) {
+    awaitingLogin = true;
     await renderLogin(ROLE, { message });
+    awaitingLogin = false;
     if (!active) return;
   }
   setStaffBar(ROLE, [logoutButton(ROLE, () => { stopAdmin(); startAdmin(); })]);

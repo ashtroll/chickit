@@ -139,3 +139,16 @@ test('login attempts are rate limited', async () => {
     await limited.close();
   }
 });
+
+test('same-host requests pass the Origin check even when a proxy changed the scheme', async () => {
+  const token = await t.login('butcher');
+  const host = new URL(t.base).host;
+  for (const origin of [`http://${host}`, `https://${host}`]) {
+    const res = await t.request('PATCH', '/api/staff/products/1/availability', { token, body: { isAvailable: true }, headers: { Origin: origin } });
+    assert.equal(res.status, 200, origin);
+  }
+  for (const origin of [`https://${host}.evil.example`, 'null', 'not a url']) {
+    const res = await t.request('PATCH', '/api/staff/products/1/availability', { token, body: { isAvailable: true }, headers: { Origin: origin } });
+    assert.equal(res.status, 403, origin);
+  }
+});

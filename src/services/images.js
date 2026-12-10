@@ -32,19 +32,29 @@ function detectImageType(buffer) {
   return null;
 }
 
+/** Image type implied by the client-supplied file name and MIME type (undefined when not allowed). */
+function declaredTypes(originalName, mimeType) {
+  return {
+    byExt: EXTENSION_TYPES[path.extname(String(originalName || '')).toLowerCase()],
+    byMime: MIME_TYPES[String(mimeType || '').toLowerCase()],
+  };
+}
+
+const unsupportedTypeError = () =>
+  badRequest('Only JPG, JPEG, PNG and WebP images are allowed.', { image: 'Unsupported file type.' });
+const tooLargeError = () => badRequest('Images must be 5 MB or smaller.', { image: 'File is too large.' });
+
 /** Cheap pre-check used by multer before the file body is buffered. */
 function isAllowedDeclaredType(originalName, mimeType) {
-  const ext = path.extname(String(originalName || '')).toLowerCase();
-  return Boolean(EXTENSION_TYPES[ext] && MIME_TYPES[String(mimeType || '').toLowerCase()]);
+  const { byExt, byMime } = declaredTypes(originalName, mimeType);
+  return Boolean(byExt && byMime);
 }
 
 function assertValidUpload(file) {
-  const ext = path.extname(String(file.originalname || '')).toLowerCase();
-  const byExt = EXTENSION_TYPES[ext];
-  const byMime = MIME_TYPES[String(file.mimetype || '').toLowerCase()];
+  const { byExt, byMime } = declaredTypes(file.originalname, file.mimetype);
   const bySignature = detectImageType(file.buffer);
-  if (!byExt || !byMime) throw badRequest('Only JPG, JPEG, PNG and WebP images are allowed.', { image: 'Unsupported file type.' });
-  if (file.size > MAX_UPLOAD_BYTES) throw badRequest('Images must be 5 MB or smaller.', { image: 'File is too large.' });
+  if (!byExt || !byMime) throw unsupportedTypeError();
+  if (file.size > MAX_UPLOAD_BYTES) throw tooLargeError();
   if (!bySignature || bySignature !== byExt || bySignature !== byMime) {
     throw badRequest('The file content does not match a JPG, PNG or WebP image.', { image: 'File content is not a valid image.' });
   }
@@ -116,6 +126,8 @@ module.exports = {
   MAX_UPLOAD_BYTES,
   detectImageType,
   isAllowedDeclaredType,
+  unsupportedTypeError,
+  tooLargeError,
   safeUploadPath,
   storeUploadedImage,
   writeImage,

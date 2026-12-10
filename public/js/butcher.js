@@ -17,6 +17,7 @@ import {
 const ROLE = 'butcher';
 const LAST_SEEN_KEY = 'freshcut.butcher.lastSeenOrderId';
 const SOUND_KEY = 'freshcut.butcher.sound';
+const PANEL_TITLE = 'Butcher panel | FreshCut';
 
 /** Next step for each open status. Cancel is offered separately. */
 const NEXT_ACTION = {
@@ -26,25 +27,41 @@ const NEXT_ACTION = {
   ready: { to: 'out_for_delivery', label: 'Hand to rider', done: 'handed to the rider' },
   out_for_delivery: { to: 'delivered', label: 'Mark delivered', done: 'marked delivered' },
 };
+const isPlaced = (o) => o.status === 'placed';
 const FILTERS = [
-  { id: 'new', label: 'New', match: (o) => o.status === 'placed' },
-  { id: 'progress', label: 'In progress', match: (o) => ['accepted', 'preparing', 'ready', 'out_for_delivery'].includes(o.status) },
-  { id: 'done', label: 'Done', match: (o) => ['delivered', 'rejected', 'cancelled'].includes(o.status) },
+  {
+    id: 'new',
+    label: 'New',
+    match: isPlaced,
+    empty: 'No new orders right now. This page checks every 5 seconds and will beep when one arrives.',
+  },
+  {
+    id: 'progress',
+    label: 'In progress',
+    match: (o) => ['accepted', 'preparing', 'ready', 'out_for_delivery'].includes(o.status),
+    empty: 'Nothing in progress. Accepted orders appear here.',
+  },
+  {
+    id: 'done',
+    label: 'Done',
+    match: (o) => ['delivered', 'rejected', 'cancelled'].includes(o.status),
+    empty: 'No completed orders in the last 18 hours.',
+  },
 ];
 const REJECT_REASONS = ['Item sold out', 'Outside delivery area', 'Shop closing for the day', 'Could not reach customer'];
 const CANCEL_REASONS = ['Customer asked to cancel', 'Could not reach customer', 'Customer not at address', 'Item ran out'];
 
 let active = false;
+let awaitingLogin = false;
 let poller = null;
 let call = null;
-let view = { tab: 'orders', filter: 'new' };
+const view = { tab: 'orders', filter: 'new' };
 let orders = [];
 let lastRendered = '';
 let freshIds = new Set();
 let audioCtx = null;
 let tabs = null;
 let products = [];
-let baseTitle = document.title;
 
 // ---------------- Sound ----------------
 const soundEnabled = () => localStorage.getItem(SOUND_KEY) !== 'off';
@@ -112,7 +129,7 @@ function detectNewOrders(latestOrderId) {
     localStorage.setItem(LAST_SEEN_KEY, String(latestOrderId)); // first run: baseline, no alert
     return;
   }
-  const arrived = orders.filter((o) => o.id > stored && o.status === 'placed');
+  const arrived = orders.filter((o) => o.id > stored && isPlaced(o));
   localStorage.setItem(LAST_SEEN_KEY, String(latestOrderId));
   if (!arrived.length) return;
   arrived.forEach((o) => freshIds.add(o.id));
@@ -122,9 +139,8 @@ function detectNewOrders(latestOrderId) {
   if (view.tab === 'orders' && view.filter !== 'new') toast('Open the New tab to accept it.', 'info');
 }
 
-function updateTitle() {
-  const waiting = orders.filter((o) => o.status === 'placed').length;
-  document.title = waiting ? `(${waiting}) New order${waiting > 1 ? 's' : ''} | FreshCut` : `Butcher panel | FreshCut`;
+function updateTitle(waiting) {
+  document.title = waiting ? `(${waiting}) New order${waiting > 1 ? 's' : ''} | FreshCut` : PANEL_TITLE;
 }
 
 // ---------------- Orders ----------------
@@ -136,8 +152,8 @@ async function changeStatus(order, to, button, reason = '') {
     toast(`Order ${order.orderNumber} ${label}.`, 'success');
     return null;
   } catch (err) {
-    if (err.code === 'STATUS_CHANGED' || err.code === 'INVALID_TRANSITION') toast(err.message, 'error', 5000);
-    else if (err.status !== 401) toast(err.message, 'error', 5000);
+    // 401 is handled by staffApi (back to the login screen).
+    if (err.status !== 401) toast(err.message, 'error', 5000);
     return err.message;
   } finally {
     if (button?.isConnected) button.disabled = false;
@@ -272,11 +288,7 @@ function renderOrders() {
       ),
       list.length
         ? el('div', { class: 'order-list' }, list.map(orderCard))
-        : el('p', { class: 'empty-state' }, {
-            new: 'No new orders right now. This page checks every 5 seconds and will beep when one arrives.',
-            progress: 'Nothing in progress. Accepted orders appear here.',
-            done: 'No completed orders in the last 18 hours.',
-          }[view.filter]),
+        : el('p', { class: 'empty-state' }, filter.empty),
     ),
   );
 }
@@ -352,7 +364,7 @@ async function toggleStock(product, button) {
 
 // ---------------- Lifecycle ----------------
 function onExpired() {
-  if (!active) return;
+  if (!active || awaitingLogin) return; // a second 401 while the login screen is already up
   stopButcher();
   startButcher('Your session has ended. Please log in again.');
 }
@@ -366,10 +378,11 @@ function selectTab(id) {
 
 export async function startButcher(message = '') {
   active = true;
-  baseTitle = document.title;
   call = staffApi(ROLE, onExpired);
   if (!getToken(ROLE)) {
+    awaitingLogin = true;
     await renderLogin(ROLE, { message });
+    awaitingLogin = false;
     if (!active) return;
     unlockAudio(); // the login click counts as the user gesture
   }
@@ -389,9 +402,10 @@ export async function startButcher(message = '') {
       const data = await call('/api/staff/orders');
       orders = data.orders;
       detectNewOrders(data.latestOrderId);
-      updateTitle();
+      const waiting = orders.filter(isPlaced).length;
+      updateTitle(waiting);
       renderOrders();
-      tabs.badge('orders', orders.filter((o) => o.status === 'placed').length);
+      tabs.badge('orders', waiting); // also while the stock tab is open
     },
     { interval: 5000, onStatus: (s) => s !== 'unauthorized' && setConnectionBanner(s) },
   );
@@ -407,5 +421,5 @@ export function stopButcher() {
   freshIds = new Set();
   setConnectionBanner('online');
   document.removeEventListener('pointerdown', unlockAudio);
-  document.title = baseTitle;
+  document.title = PANEL_TITLE; // drop the "(n) New orders" prefix
 }

@@ -1,5 +1,5 @@
 // Customer storefront: catalogue, cart drawer and checkout.
-import { el, $, api, ApiError, formatINR, formatKg, uuid, toast, withBusy, showFieldErrors } from './lib.js';
+import { el, $, api, ApiError, formatINR, formatKg, uuid, toast, withBusy, showFieldErrors, JUST_PLACED_KEY, telHref } from './lib.js';
 
 const CART_KEY = 'freshcut.cart.v1';
 const ORDERS_KEY = 'freshcut.orders.v1';
@@ -39,7 +39,7 @@ function saveCart() {
   }
 }
 
-export function savedOrders() {
+function savedOrders() {
   try {
     const list = JSON.parse(localStorage.getItem(ORDERS_KEY) || '[]');
     return Array.isArray(list) ? list.filter((o) => typeof o?.token === 'string') : [];
@@ -416,7 +416,7 @@ async function submitOrder(event) {
         retries: 2,
       });
       rememberOrder(result.order, result.trackingToken);
-      sessionStorage.setItem('freshcut.justPlaced', result.trackingToken);
+      sessionStorage.setItem(JUST_PLACED_KEY, result.trackingToken);
       state.cart.clear();
       state.idempotencyKey = null;
       saveCart();
@@ -478,36 +478,41 @@ function onVisibility() {
   if (!document.hidden) loadProducts({ quiet: true });
 }
 
+/** One-time setup: DOM listeners for the static storefront markup, cart and shop config. */
+async function initStore() {
+  loadCart();
+  $('#cart-open').addEventListener('click', openCart);
+  $('#cart-close').addEventListener('click', closeCart);
+  $('#cart-backdrop').addEventListener('click', closeCart);
+  $('#cart-browse').addEventListener('click', () => {
+    closeCart();
+    $('#menu').scrollIntoView();
+  });
+  $('#cart-checkout').addEventListener('click', showCheckoutStep);
+  $('#checkout-back').addEventListener('click', showCartStep);
+  $('#checkout-form').addEventListener('submit', submitOrder);
+  $('#checkout-form').addEventListener('input', () => {
+    state.idempotencyKey = null; // details changed: treat as a new attempt
+  });
+  $('#hero-shop').addEventListener('click', () => $('#menu').scrollIntoView());
+  const heroImg = $('#hero-img');
+  const markNoImage = () => heroImg.parentElement.classList.add('no-image');
+  heroImg.addEventListener('error', markNoImage);
+  if (heroImg.complete && heroImg.naturalWidth === 0) markNoImage();
+  try {
+    state.config = await api('/api/config');
+  } catch {
+    /* defaults are fine */
+  }
+  if (state.config.shopPhone) {
+    $('#footer-phone').replaceChildren('Questions or changes to an order? Call ', el('a', { href: telHref(state.config.shopPhone) }, state.config.shopPhone));
+  }
+}
+
 export async function startStore() {
   if (!started) {
     started = true;
-    loadCart();
-    $('#cart-open').addEventListener('click', openCart);
-    $('#cart-close').addEventListener('click', closeCart);
-    $('#cart-backdrop').addEventListener('click', closeCart);
-    $('#cart-browse').addEventListener('click', () => {
-      closeCart();
-      $('#menu').scrollIntoView();
-    });
-    $('#cart-checkout').addEventListener('click', showCheckoutStep);
-    $('#checkout-back').addEventListener('click', showCartStep);
-    $('#checkout-form').addEventListener('submit', submitOrder);
-    $('#checkout-form').addEventListener('input', () => {
-      state.idempotencyKey = null; // details changed: treat as a new attempt
-    });
-    $('#hero-shop').addEventListener('click', () => $('#menu').scrollIntoView());
-    const heroImg = $('#hero-img');
-    const markNoImage = () => heroImg.parentElement.classList.add('no-image');
-    heroImg.addEventListener('error', markNoImage);
-    if (heroImg.complete && heroImg.naturalWidth === 0) markNoImage();
-    try {
-      state.config = await api('/api/config');
-    } catch {
-      /* defaults are fine */
-    }
-    if (state.config.shopPhone) {
-      $('#footer-phone').replaceChildren('Questions or changes to an order? Call ', el('a', { href: `tel:${state.config.shopPhone.replace(/[^\d+]/g, '')}` }, state.config.shopPhone));
-    }
+    await initStore();
   }
   document.addEventListener('visibilitychange', onVisibility);
   // Stock can change during the day: refresh the counter every minute.

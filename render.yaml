@@ -1,0 +1,36 @@
+# Render Blueprint for FreshCut (one web service + one persistent disk).
+# Persistent disks require a paid instance type (Starter or above) and limit the
+# service to a single instance. See README.md, "Deploy on Render".
+services:
+  - type: web
+    name: freshcut
+    runtime: node
+    plan: starter
+    region: singapore
+    buildCommand: npm ci --omit=dev
+    startCommand: npm start
+    healthCheckPath: /health
+    autoDeploy: true
+    disk:
+      name: freshcut-data
+      mountPath: /var/data
+      sizeGB: 1
+    envVars:
+      - key: NODE_ENV
+        value: production
+      - key: NODE_VERSION
+        value: "22"
+      - key: DATA_DIR
+        value: /var/data
+      - key: TRUST_PROXY
+        value: "1"
+      - key: SESSION_SECRET
+        generateValue: true
+      - key: BUTCHER_PASSWORD
+        sync: false
+      - key: ADMIN_PASSWORD
+        sync: false
+      - key: SHOP_PHONE
+        sync: false
+      - key: DELIVERY_FEE
+        value: "0"

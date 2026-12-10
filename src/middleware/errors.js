@@ -13,7 +13,7 @@ function requestLogger(logger) {
     const started = process.hrtime.bigint();
     res.on('finish', () => {
       // Tracking tokens are bearer secrets; never write them to logs.
-      const path = req.originalUrl.split('?')[0].replace(/^\/api\/orders\/[^/]+$/, '/api/orders/:token');
+      const path = req.originalUrl.split('?')[0].replace(/^\/api\/orders\/.+$/i, '/api/orders/:token');
       logger.info('request', {
         id: req.id,
         method: req.method,

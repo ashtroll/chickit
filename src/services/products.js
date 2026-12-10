@@ -6,6 +6,14 @@
 const { notFound, conflict } = require('../lib/errors');
 const { deleteImageIfUnreferenced, discardImage } = require('./images');
 
+/** Plain fields an update may change: input key -> column. */
+const UPDATABLE_COLUMNS = Object.freeze({
+  name: 'name',
+  category: 'category',
+  description: 'description',
+  pricePerKgPaise: 'price_per_kg_paise',
+});
+
 function toProductDto(row) {
   return {
     id: row.id,
@@ -86,13 +94,7 @@ function createProductService(db, uploadsDir, logger) {
           if (input.name !== undefined) assertNameFree(input.name, id);
           const fields = [];
           const params = { id, now: Date.now(), actor };
-          const map = {
-            name: 'name',
-            category: 'category',
-            description: 'description',
-            pricePerKgPaise: 'price_per_kg_paise',
-          };
-          for (const [key, column] of Object.entries(map)) {
+          for (const [key, column] of Object.entries(UPDATABLE_COLUMNS)) {
             if (input[key] !== undefined) {
               fields.push(`${column} = @${key}`);
               params[key] = input[key];
@@ -135,4 +137,4 @@ function createProductService(db, uploadsDir, logger) {
   };
 }
 
-module.exports = { createProductService, toProductDto };
+module.exports = { createProductService };

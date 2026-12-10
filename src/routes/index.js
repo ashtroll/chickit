@@ -21,6 +21,7 @@ const {
 } = require('../lib/validation');
 const { productImageUpload } = require('../middleware/upload');
 const { storeUploadedImage } = require('../services/images');
+const { ROLES } = require('../services/sessions');
 
 /** Express 4 does not forward rejected promises; this does. */
 const handle = (fn) => (req, res, next) => Promise.resolve(fn(req, res, next)).catch(next);
@@ -34,6 +35,12 @@ function limiter(windowMs, limit, message, extra = {}) {
     handler: (_req, _res, next) => next(new AppError(429, 'RATE_LIMITED', message)),
     ...extra,
   });
+}
+
+/** A single query-string value; repeated or nested parameters are ignored. */
+function queryString(req, name) {
+  const value = req.query[name];
+  return typeof value === 'string' ? value : '';
 }
 
 function idParam(req) {
@@ -90,7 +97,7 @@ function createApiRouter({ config, services, auth }) {
     loginLimiter,
     handle((req, res) => {
       const { role, password } = req.body || {};
-      if (!['butcher', 'admin'].includes(role) || typeof password !== 'string' || !password) {
+      if (!ROLES.includes(role) || typeof password !== 'string' || !password) {
         throw badRequest('Choose a role and enter the password.');
       }
       const session = sessions.login(role, password);
@@ -192,8 +199,8 @@ function createApiRouter({ config, services, auth }) {
     '/admin/orders',
     adminOnly,
     handle((req, res) => {
-      const q = cleanText(typeof req.query.q === 'string' ? req.query.q : '') || '';
-      const status = typeof req.query.status === 'string' ? req.query.status : '';
+      const q = cleanText(queryString(req, 'q')) || '';
+      const status = queryString(req, 'status');
       if (status && !['active', 'closed', ...STATUSES].includes(status)) throw badRequest('Unknown status filter.');
       const page = parseId(req.query.page) || 1;
       const pageSize = Math.min(parseId(req.query.pageSize) || 25, 100);
@@ -202,8 +209,8 @@ function createApiRouter({ config, services, auth }) {
         data: orders.listAdmin({
           status,
           q: q.slice(0, 80),
-          from: typeof req.query.from === 'string' ? req.query.from : '',
-          to: typeof req.query.to === 'string' ? req.query.to : '',
+          from: queryString(req, 'from'),
+          to: queryString(req, 'to'),
           page,
           pageSize,
         }),

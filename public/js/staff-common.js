@@ -8,25 +8,25 @@
 import { el, $, api, ApiError, withBusy, toast } from './lib.js';
 
 const ROLE_LABEL = { butcher: 'Butcher panel', admin: 'Admin panel' };
-const key = (role) => `freshcut.staff.${role}`;
+const storageKey = (role) => `freshcut.staff.${role}`;
 
 export function getToken(role) {
   try {
-    const saved = JSON.parse(localStorage.getItem(key(role)) || 'null');
+    const saved = JSON.parse(localStorage.getItem(storageKey(role)) || 'null');
     if (saved && typeof saved.token === 'string' && saved.expiresAt > Date.now()) return saved.token;
   } catch {
     /* fall through */
   }
-  localStorage.removeItem(key(role));
+  clearToken(role);
   return null;
 }
 
 export function clearToken(role) {
-  localStorage.removeItem(key(role));
+  localStorage.removeItem(storageKey(role));
 }
 
 function saveToken(role, session) {
-  localStorage.setItem(key(role), JSON.stringify({ token: session.token, expiresAt: session.expiresAt }));
+  localStorage.setItem(storageKey(role), JSON.stringify({ token: session.token, expiresAt: session.expiresAt }));
 }
 
 /** Calls the API with this role's token; on 401 the token is dropped and `onExpired` runs. */

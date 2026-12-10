@@ -55,3 +55,18 @@ test('config refuses weak or reused secrets', () => {
     /example values/,
   );
 });
+
+test('request log never contains tracking tokens, whatever the path casing', async () => {
+  const { requestLogger } = require('../src/middleware/errors');
+  const { EventEmitter } = require('node:events');
+  const lines = [];
+  const logger = { info: (msg, fields) => lines.push(JSON.stringify(fields)) };
+  for (const url of ['/api/orders/FC-ABCDEF.secretsig', '/API/Orders/FC-ABCDEF.secretsig/', '/api/orders/FC-ABCDEF.secretsig?x=1']) {
+    const res = new EventEmitter();
+    res.statusCode = 200;
+    requestLogger(logger)({ originalUrl: url, method: 'GET' }, res, () => {});
+    res.emit('finish');
+  }
+  assert.equal(lines.length, 3);
+  assert.ok(lines.every((l) => !l.includes('secretsig') && l.includes('/api/orders/:token')));
+});

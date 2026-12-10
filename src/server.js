@@ -19,6 +19,9 @@ async function main() {
   const logger = createLogger(config.logLevel);
   const { app, db } = await createApp(config, { logger });
 
+  if (config.isProduction && config.trustProxy === 0) {
+    logger.warn('TRUST_PROXY is 0: behind Render or Nginx set TRUST_PROXY=1, or every visitor shares one rate-limit bucket');
+  }
   const server = app.listen(config.port, () => {
     logger.info('FreshCut listening', { port: server.address().port, env: config.nodeEnv, dataDir: config.dataDir });
   });

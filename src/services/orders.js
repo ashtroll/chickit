@@ -28,6 +28,16 @@ const fingerprint = (input) => crypto.createHash('sha256').update(JSON.stringify
 const rupees = (paise) => paise / 100;
 const placeholders = (n) => Array.from({ length: n }, () => '?').join(',');
 
+/** Groups rows that carry an order_id into Map<orderId, rows[]>. */
+function groupByOrderId(rows) {
+  const groups = new Map();
+  for (const row of rows) {
+    if (!groups.has(row.order_id)) groups.set(row.order_id, []);
+    groups.get(row.order_id).push(row);
+  }
+  return groups;
+}
+
 function createOrderService(db, config, logger) {
   const deliveryFeePaise = config.deliveryFeeRupees * 100;
 
@@ -74,23 +84,31 @@ function createOrderService(db, config, logger) {
              closed_at = CASE WHEN @terminal = 1 THEN @now ELSE closed_at END
        WHERE id = @id AND status = @from`),
     latestId: db.prepare('SELECT COALESCE(MAX(id), 0) FROM orders').pluck(),
+    boardRows: db.prepare(`
+      SELECT * FROM orders
+       WHERE status IN (${placeholders(ACTIVE.length)}) OR (closed_at IS NOT NULL AND closed_at >= ?)
+       ORDER BY created_at DESC LIMIT 300`),
+    dashboardTotals: db.prepare(`
+      SELECT
+        COUNT(*)                                                                        AS totalOrders,
+        COALESCE(SUM(created_at >= @start AND created_at < @end), 0)                    AS todayOrders,
+        COALESCE(SUM(CASE WHEN status = 'delivered' AND delivered_at >= @start AND delivered_at < @end
+                          THEN total_paise END), 0)                                     AS todayRevenue,
+        COALESCE(SUM(CASE WHEN status = 'delivered' THEN total_paise END), 0)          AS allTimeRevenue,
+        COALESCE(SUM(status = 'delivered'), 0)                                          AS deliveredOrders,
+        COALESCE(SUM(status = 'delivered' AND delivered_at >= @start AND delivered_at < @end), 0) AS todayDelivered,
+        COALESCE(SUM(status IN ('rejected', 'cancelled')), 0)                           AS rejectedOrCancelled
+      FROM orders`),
+    pendingTotals: db.prepare(
+      `SELECT COUNT(*) AS n, COALESCE(SUM(total_paise), 0) AS value FROM orders WHERE status IN (${placeholders(ACTIVE.length)})`,
+    ),
   };
 
   function attachDetails(rows, { history = true } = {}) {
     if (!rows.length) return [];
     const ids = JSON.stringify(rows.map((r) => r.id));
-    const itemsByOrder = new Map();
-    for (const item of stmt.itemsFor.all(ids)) {
-      if (!itemsByOrder.has(item.order_id)) itemsByOrder.set(item.order_id, []);
-      itemsByOrder.get(item.order_id).push(item);
-    }
-    const historyByOrder = new Map();
-    if (history) {
-      for (const h of stmt.historyFor.all(ids)) {
-        if (!historyByOrder.has(h.order_id)) historyByOrder.set(h.order_id, []);
-        historyByOrder.get(h.order_id).push(h);
-      }
-    }
+    const itemsByOrder = groupByOrderId(stmt.itemsFor.all(ids));
+    const historyByOrder = history ? groupByOrderId(stmt.historyFor.all(ids)) : new Map();
     return rows.map((row) => ({ row, items: itemsByOrder.get(row.id) || [], history: historyByOrder.get(row.id) || [] }));
   }
 
@@ -100,6 +118,14 @@ function createOrderService(db, config, logger) {
     category: item.category,
     pricePerKg: rupees(item.price_per_kg_paise),
     quantityKg: item.quantity_half_kg / 2,
+    lineTotal: rupees(item.line_total_paise),
+  });
+
+  /** Customer view of a line item: no product id or category. */
+  const customerItemDto = (item) => ({
+    name: item.product_name,
+    quantityKg: item.quantity_half_kg / 2,
+    pricePerKg: rupees(item.price_per_kg_paise),
     lineTotal: rupees(item.line_total_paise),
   });
 
@@ -152,12 +178,7 @@ function createOrderService(db, config, logger) {
       address: row.address,
       landmark: row.landmark,
       paymentMethod: row.payment_method,
-      items: items.map(({ product_name: name, quantity_half_kg: q, price_per_kg_paise: p, line_total_paise: t }) => ({
-        name,
-        quantityKg: q / 2,
-        pricePerKg: rupees(p),
-        lineTotal: rupees(t),
-      })),
+      items: items.map(customerItemDto),
       subtotal: rupees(row.subtotal_paise),
       deliveryFee: rupees(row.delivery_fee_paise),
       total: rupees(row.total_paise),
@@ -269,8 +290,6 @@ function createOrderService(db, config, logger) {
   }
 
   return {
-    trackingToken,
-
     create(input, idempotencyKey) {
       const { id, replayed } = createTx.immediate(input, idempotencyKey);
       const detail = loadOne(id);
@@ -304,18 +323,12 @@ function createOrderService(db, config, logger) {
      */
     listBoard() {
       const since = Date.now() - 18 * 60 * 60 * 1000;
-      const rows = db
-        .prepare(
-          `SELECT * FROM orders
-            WHERE status IN (${placeholders(ACTIVE.length)}) OR (closed_at IS NOT NULL AND closed_at >= ?)
-            ORDER BY created_at DESC LIMIT 300`,
-        )
-        .all(...ACTIVE, since);
+      const rows = stmt.boardRows.all(...ACTIVE, since);
       return { orders: attachDetails(rows).map(staffDto), latestOrderId: stmt.latestId.get() };
     },
 
     changeStatus(id, { status, reason, expectedStatus }, actor) {
-      const result = db.transaction(() => {
+      const fromStatus = db.transaction(() => {
         const row = stmt.orderById.get(id);
         if (!row) throw notFound('Order not found.');
         if (expectedStatus && row.status !== expectedStatus) {
@@ -341,8 +354,8 @@ function createOrderService(db, config, logger) {
         stmt.insertHistory.run(id, row.status, status, reason, actor.role, actor.sessionId, now);
         return row.status;
       }).immediate();
-      logger.info('order status changed', { orderId: id, from: result, to: status, by: actor.role });
-      return this.getStaff(id);
+      logger.info('order status changed', { orderId: id, from: fromStatus, to: status, by: actor.role });
+      return staffDto(loadOne(id));
     },
 
     /** Searchable, paginated order list for the admin panel. */
@@ -373,24 +386,8 @@ function createOrderService(db, config, logger) {
      */
     dashboard(now = Date.now()) {
       const { start, end } = istDayBounds(now);
-      const active = placeholders(ACTIVE.length);
-      const row = db
-        .prepare(
-          `SELECT
-             COUNT(*)                                                                        AS totalOrders,
-             COALESCE(SUM(created_at >= @start AND created_at < @end), 0)                    AS todayOrders,
-             COALESCE(SUM(CASE WHEN status = 'delivered' AND delivered_at >= @start AND delivered_at < @end
-                               THEN total_paise END), 0)                                     AS todayRevenue,
-             COALESCE(SUM(CASE WHEN status = 'delivered' THEN total_paise END), 0)          AS allTimeRevenue,
-             COALESCE(SUM(status = 'delivered'), 0)                                          AS deliveredOrders,
-             COALESCE(SUM(status = 'delivered' AND delivered_at >= @start AND delivered_at < @end), 0) AS todayDelivered,
-             COALESCE(SUM(status IN ('rejected', 'cancelled')), 0)                           AS rejectedOrCancelled
-           FROM orders`,
-        )
-        .get({ start, end });
-      const pending = db
-        .prepare(`SELECT COUNT(*) AS n, COALESCE(SUM(total_paise), 0) AS value FROM orders WHERE status IN (${active})`)
-        .get(...ACTIVE);
+      const row = stmt.dashboardTotals.get({ start, end });
+      const pending = stmt.pendingTotals.get(...ACTIVE);
       return {
         totalOrders: row.totalOrders,
         todayOrders: row.todayOrders,

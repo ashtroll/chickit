@@ -99,13 +99,13 @@
         <div class="form-alert" id="checkout-alert" role="alert" hidden></div>
         <div class="field">
           <label for="c-name">Your name</label>
-          <input id="c-name" name="customerName" autocomplete="name" required minlength="2" maxlength="80">
-          <p class="field__error" id="c-name-error"></p>
+          <input id="c-name" name="customerName" autocomplete="name" required minlength="2" maxlength="80" aria-describedby="c-customerName-error">
+          <p class="field__error" id="c-customerName-error"></p>
         </div>
         <div class="field">
           <label for="c-phone">Mobile number</label>
           <div class="input-prefix"><span aria-hidden="true">+91</span>
-            <input id="c-phone" name="phone" type="tel" inputmode="numeric" autocomplete="tel-national" required maxlength="14" aria-describedby="c-phone-hint c-phone-error">
+            <input id="c-phone" name="phone" type="tel" inputmode="numeric" autocomplete="tel-national" required maxlength="17" aria-describedby="c-phone-hint c-phone-error">
           </div>
           <p class="field__hint" id="c-phone-hint">The rider will call this number.</p>
           <p class="field__error" id="c-phone-error"></p>
@@ -119,18 +119,18 @@
         <div class="field-row">
           <div class="field">
             <label for="c-landmark">Landmark <span class="optional">(optional)</span></label>
-            <input id="c-landmark" name="landmark" maxlength="100">
+            <input id="c-landmark" name="landmark" maxlength="100" aria-describedby="c-landmark-error">
             <p class="field__error" id="c-landmark-error"></p>
           </div>
           <div class="field field--short">
             <label for="c-pincode">PIN code <span class="optional">(optional)</span></label>
-            <input id="c-pincode" name="pincode" inputmode="numeric" autocomplete="postal-code" maxlength="6">
+            <input id="c-pincode" name="pincode" inputmode="numeric" autocomplete="postal-code" maxlength="6" aria-describedby="c-pincode-error">
             <p class="field__error" id="c-pincode-error"></p>
           </div>
         </div>
         <div class="field">
           <label for="c-notes">Note for the butcher <span class="optional">(optional)</span></label>
-          <input id="c-notes" name="notes" maxlength="200" placeholder="e.g. small pieces, keep skin on">
+          <input id="c-notes" name="notes" maxlength="200" placeholder="e.g. small pieces, keep skin on" aria-describedby="c-notes-error">
           <p class="field__error" id="c-notes-error"></p>
         </div>
         <fieldset class="field pay-options">

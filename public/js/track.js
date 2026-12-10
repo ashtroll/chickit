@@ -1,5 +1,5 @@
 // Order confirmation + live tracking (#track/<token>). Polls every 5 s until the order is closed.
-import { el, $, api, formatINR, formatKg, formatTime, formatDateTime, createPoller, toast, PAYMENT_LABELS } from './lib.js';
+import { el, $, api, formatINR, formatKg, formatTime, formatDateTime, createPoller, toast, PAYMENT_LABELS, JUST_PLACED_KEY, telHref } from './lib.js';
 
 const STAGES = [
   { key: 'placed', label: 'Order placed', hint: 'The shop has your order.' },
@@ -11,46 +11,41 @@ const STAGES = [
 let poller = null;
 let firstLoad = true;
 
+function timelineStep({ label, cls = '', at = null, hint = null, current = false }) {
+  return el(
+    'li',
+    { class: cls, 'aria-current': current ? 'step' : null },
+    el('span', { class: 'timeline__dot', 'aria-hidden': 'true' }),
+    el(
+      'div',
+      {},
+      el('p', { class: 'timeline__label' }, label),
+      at ? el('p', { class: 'timeline__time' }, formatTime(at)) : null,
+      hint ? el('p', { class: 'timeline__time' }, hint) : null,
+    ),
+  );
+}
+
 function timeline(order) {
-  const cancelled = order.stage === 'cancelled';
-  const currentIndex = STAGES.findIndex((s) => s.key === order.stage);
-  const items = STAGES.map((stage, i) => {
-    let cls = '';
-    if (!cancelled && i < currentIndex) cls = 'is-done';
-    if (!cancelled && i === currentIndex) cls = stage.key === 'delivered' ? 'is-done' : 'is-current';
-    if (cancelled && order.stageTimes[stage.key]) cls = 'is-done';
-    const at = order.stageTimes[stage.key];
-    return el(
-      'li',
-      { class: cls, 'aria-current': cls === 'is-current' ? 'step' : null },
-      el('span', { class: 'timeline__dot', 'aria-hidden': 'true' }),
-      el(
-        'div',
-        {},
-        el('p', { class: 'timeline__label' }, stage.label),
-        at ? el('p', { class: 'timeline__time' }, formatTime(at)) : null,
-        cls === 'is-current' ? el('p', { class: 'timeline__time' }, stage.hint) : null,
-      ),
+  const times = order.stageTimes;
+  let steps;
+  if (order.stage === 'cancelled') {
+    // Show only the stages the order actually reached, then the cancellation.
+    steps = STAGES.filter((stage) => times[stage.key]).map((stage) =>
+      timelineStep({ label: stage.label, cls: 'is-done', at: times[stage.key] }),
     );
-  });
-  if (cancelled) {
-    const kept = items.filter((_, i) => order.stageTimes[STAGES[i].key]);
-    kept.push(
-      el(
-        'li',
-        { class: 'is-cancelled', 'aria-current': 'step' },
-        el('span', { class: 'timeline__dot', 'aria-hidden': 'true' }),
-        el(
-          'div',
-          {},
-          el('p', { class: 'timeline__label' }, 'Cancelled'),
-          order.stageTimes.cancelled ? el('p', { class: 'timeline__time' }, formatTime(order.stageTimes.cancelled)) : null,
-        ),
-      ),
-    );
-    return el('ol', { class: 'timeline', 'aria-label': 'Order progress' }, kept);
+    steps.push(timelineStep({ label: 'Cancelled', cls: 'is-cancelled', at: times.cancelled, current: true }));
+  } else {
+    const currentIndex = STAGES.findIndex((s) => s.key === order.stage);
+    steps = STAGES.map((stage, i) => {
+      const isCurrent = i === currentIndex && stage.key !== 'delivered';
+      let cls = '';
+      if (isCurrent) cls = 'is-current';
+      else if (i <= currentIndex) cls = 'is-done';
+      return timelineStep({ label: stage.label, cls, at: times[stage.key], hint: isCurrent ? stage.hint : null, current: isCurrent });
+    });
   }
-  return el('ol', { class: 'timeline', 'aria-label': 'Order progress' }, items);
+  return el('ol', { class: 'timeline', 'aria-label': 'Order progress' }, steps);
 }
 
 function heading(order, isNew) {
@@ -59,9 +54,7 @@ function heading(order, isNew) {
   return isNew ? 'Order placed!' : `Order ${order.orderNumber}`;
 }
 
-function render(order, token, shopPhone) {
-  const isNew = firstLoad && sessionStorage.getItem('freshcut.justPlaced') === token;
-  const link = `${location.origin}/#track/${token}`;
+function trackingLinkBox(link) {
   const copyBtn = el('button', {
     type: 'button',
     class: 'btn btn--outline btn--sm',
@@ -76,6 +69,18 @@ function render(order, token, shopPhone) {
       }
     },
   });
+  return el(
+    'div',
+    { class: 'track__link' },
+    el('label', { for: 'track-link-input' }, el('strong', {}, 'Save this link to check your order later')),
+    el('input', { id: 'track-link-input', readonly: true, value: link }),
+    el('div', { class: 'track__link-row' }, copyBtn),
+    el('p', { class: 'field__hint' }, 'Anyone with this link can see the order, so share it only with people you trust.'),
+  );
+}
+
+function render(order, token, shopPhone) {
+  const isNew = firstLoad && sessionStorage.getItem(JUST_PLACED_KEY) === token;
 
   // replaceChildren() would print null as text, so drop the empty slots first.
   const parts = [
@@ -86,16 +91,7 @@ function render(order, token, shopPhone) {
       ? el('div', { class: 'notice notice--warn track__section' }, order.cancelReason ? `Reason from the shop: ${order.cancelReason}` : 'The shop cancelled this order.')
       : null,
     timeline(order),
-    order.isClosed
-      ? null
-      : el(
-          'div',
-          { class: 'track__link' },
-          el('label', { for: 'track-link-input' }, el('strong', {}, 'Save this link to check your order later')),
-          el('input', { id: 'track-link-input', readonly: true, value: link }),
-          el('div', { class: 'track__link-row' }, copyBtn),
-          el('p', { class: 'field__hint' }, 'Anyone with this link can see the order, so share it only with people you trust.'),
-        ),
+    order.isClosed ? null : trackingLinkBox(`${location.origin}/#track/${token}`),
     el(
       'section',
       { class: 'track__section', 'aria-labelledby': 'track-items-title' },
@@ -124,12 +120,12 @@ function render(order, token, shopPhone) {
       order.landmark ? el('p', {}, `Landmark: ${order.landmark}`) : null,
     ),
     shopPhone && !order.isClosed
-      ? el('p', { class: 'track__section' }, 'Need to change or cancel? Call the shop on ', el('a', { href: `tel:${shopPhone.replace(/[^\d+]/g, '')}` }, shopPhone), '.')
+      ? el('p', { class: 'track__section' }, 'Need to change or cancel? Call the shop on ', el('a', { href: telHref(shopPhone) }, shopPhone), '.')
       : null,
     order.isClosed ? null : el('p', { class: 'track__poll', id: 'track-poll' }, 'This page updates by itself every few seconds.'),
   ];
   $('#track-root').replaceChildren(...parts.filter(Boolean));
-  if (isNew) sessionStorage.removeItem('freshcut.justPlaced');
+  if (isNew) sessionStorage.removeItem(JUST_PLACED_KEY);
   firstLoad = false;
 }
 
@@ -147,21 +143,23 @@ export function startTrack(token, shopPhone = '') {
       })
       .catch(() => {});
   }
-  poller = createPoller(
+  const mine = createPoller(
     async () => {
       const order = await api(`/api/orders/${encodeURIComponent(token)}`, { retries: 1 });
       if (lastStage && lastStage !== order.stage) toast('Your order status has been updated.', 'success');
       lastStage = order.stage;
+      if (poller !== mine) return; // navigated away while the request was in flight
       render(order, token, shopPhone);
-      if (order.isClosed) poller.stop();
+      if (order.isClosed) mine.stop();
     },
     {
       interval: 5000,
       onStatus(state, err) {
+        if (poller !== mine) return;
         const note = $('#track-poll');
         if (state === 'offline') {
           if (err?.status === 404) {
-            poller.stop();
+            mine.stop();
             root.replaceChildren(
               el('h1', { class: 'track__title' }, 'Order not found'),
               el('p', { class: 'notice notice--error' }, 'Check that you opened the full tracking link from your confirmation.'),
@@ -175,6 +173,7 @@ export function startTrack(token, shopPhone = '') {
       },
     },
   );
+  poller = mine;
   poller.start();
 }
 

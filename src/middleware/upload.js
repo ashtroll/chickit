@@ -5,7 +5,7 @@
  * written to disk.
  */
 const multer = require('multer');
-const { MAX_UPLOAD_BYTES, isAllowedDeclaredType } = require('../services/images');
+const { MAX_UPLOAD_BYTES, isAllowedDeclaredType, unsupportedTypeError, tooLargeError } = require('../services/images');
 const { badRequest } = require('../lib/errors');
 
 const parser = multer({
@@ -13,7 +13,7 @@ const parser = multer({
   limits: { fileSize: MAX_UPLOAD_BYTES, files: 1, fields: 10, fieldSize: 2048, parts: 12 },
   fileFilter(_req, file, cb) {
     if (!isAllowedDeclaredType(file.originalname, file.mimetype)) {
-      return cb(badRequest('Only JPG, JPEG, PNG and WebP images are allowed.', { image: 'Unsupported file type.' }));
+      return cb(unsupportedTypeError());
     }
     return cb(null, true);
   },
@@ -24,7 +24,7 @@ function productImageUpload(req, res, next) {
   parser(req, res, (err) => {
     if (!err) return next();
     if (err instanceof multer.MulterError) {
-      if (err.code === 'LIMIT_FILE_SIZE') return next(badRequest('Images must be 5 MB or smaller.', { image: 'File is too large.' }));
+      if (err.code === 'LIMIT_FILE_SIZE') return next(tooLargeError());
       return next(badRequest('The upload could not be processed. Attach a single image named "image".'));
     }
     return next(err);

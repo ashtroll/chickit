@@ -49,6 +49,12 @@ export function timeAgo(ms) {
 
 export const PAYMENT_LABELS = { cod: 'Cash on delivery', upi_on_delivery: 'UPI on delivery' };
 
+/** sessionStorage key holding the tracking token of the order placed in this tab. */
+export const JUST_PLACED_KEY = 'freshcut.justPlaced';
+
+/** tel: link for a free-form shop phone number (keeps only digits and +). */
+export const telHref = (phone) => `tel:${phone.replace(/[^\d+]/g, '')}`;
+
 /** RFC 4122 v4 UUID; works on plain-HTTP LAN addresses where crypto.randomUUID is unavailable. */
 export function uuid() {
   if (window.crypto?.randomUUID && window.isSecureContext) return crypto.randomUUID();
@@ -94,20 +100,15 @@ export async function api(path, { method = 'GET', body, token, headers = {}, ret
     try {
       res = await fetch(path, { ...init, signal: controller.signal });
     } catch {
-      clearTimeout(timer);
       if (attempt < retries) {
         await sleep(600 * 2 ** attempt);
         continue;
       }
       throw new ApiError(0, 'NETWORK', 'No connection. Check your internet and try again.');
+    } finally {
+      clearTimeout(timer);
     }
-    clearTimeout(timer);
-    let payload = null;
-    try {
-      payload = await res.json();
-    } catch {
-      payload = null;
-    }
+    const payload = await res.json().catch(() => null);
     if (res.ok) return payload?.data;
     if (res.status >= 500 && attempt < retries) {
       await sleep(600 * 2 ** attempt);

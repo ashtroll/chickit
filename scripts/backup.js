@@ -27,7 +27,9 @@ async function main() {
   await db.backup(path.join(target, 'freshcut.db'));
   db.close();
 
-  const check = new Database(path.join(target, 'freshcut.db'), { readonly: true });
+  // Switch the copy out of WAL mode so the backup is one self-contained file.
+  const check = new Database(path.join(target, 'freshcut.db'));
+  check.pragma('journal_mode = DELETE');
   const integrity = check.pragma('integrity_check', { simple: true });
   check.close();
   if (integrity !== 'ok') throw new Error(`Backup integrity check failed: ${integrity}`);

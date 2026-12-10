@@ -29,4 +29,4 @@ function createAuth(sessions) {
   return { requireRole, bearerToken };
 }
 
-module.exports = { createAuth, bearerToken };
+module.exports = { createAuth };

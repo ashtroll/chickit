@@ -44,6 +44,7 @@ async function prepareSeedImage(uploadsDir, file, logger) {
 async function seedProducts(db, uploadsDir, logger) {
   const seeded = db.prepare("SELECT value FROM app_meta WHERE key = 'catalogue_seeded'").get();
   if (seeded) return false;
+  const markSeeded = db.prepare("INSERT INTO app_meta (key, value) VALUES ('catalogue_seeded', ?)");
   const count = db.prepare('SELECT COUNT(*) FROM products').pluck().get();
   if (count === 0) {
     // Images are prepared first (async), then all rows are inserted in one transaction.
@@ -56,13 +57,13 @@ async function seedProducts(db, uploadsDir, logger) {
       VALUES (?, ?, ?, ?, ?, 1, ?, ?, 'system', ?, ?)`);
     db.transaction(() => {
       SEED_PRODUCTS.forEach((p, i) => insert.run(p.name, p.category, p.description, p.price * 100, images[i], i + 1, now, now, now));
-      db.prepare("INSERT INTO app_meta (key, value) VALUES ('catalogue_seeded', ?)").run(String(now));
+      markSeeded.run(String(now));
     })();
     logger?.info('catalogue seeded', { products: SEED_PRODUCTS.length });
     return true;
   }
-  db.prepare("INSERT INTO app_meta (key, value) VALUES ('catalogue_seeded', ?)").run(String(Date.now()));
+  markSeeded.run(String(Date.now()));
   return false;
 }
 
-module.exports = { seedProducts, SEED_PRODUCTS };
+module.exports = { seedProducts };

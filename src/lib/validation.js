@@ -51,8 +51,12 @@ function parseId(value) {
   return Number.isSafeInteger(n) && n > 0 ? n : null;
 }
 
+function cleanField(value, multiline) {
+  return multiline ? cleanMultiline(value) : cleanText(value);
+}
+
 function requireText(errors, field, value, { min = 1, max, label, multiline = false }) {
-  const text = multiline ? cleanMultiline(value) : cleanText(value);
+  const text = cleanField(value, multiline);
   if (!text || text.length < min) {
     errors[field] = min > 1 ? `${label} must be at least ${min} characters.` : `${label} is required.`;
     return null;
@@ -66,7 +70,7 @@ function requireText(errors, field, value, { min = 1, max, label, multiline = fa
 
 function optionalText(errors, field, value, { max, label, multiline = false }) {
   if (value === undefined || value === null || value === '') return '';
-  const text = multiline ? cleanMultiline(value) : cleanText(value);
+  const text = cleanField(value, multiline);
   if (text === null) {
     errors[field] = `${label} must be text.`;
     return null;
@@ -216,8 +220,6 @@ function validateStatusChange(body) {
 }
 
 module.exports = {
-  PAYMENT_METHODS,
-  MAX_HALF_KG_UNITS,
   cleanText,
   normalizeIndianMobile,
   kgToHalfUnits,

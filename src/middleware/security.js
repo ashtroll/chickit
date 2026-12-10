@@ -41,7 +41,16 @@ function corsAndOriginGuard(config) {
   return (req, res, next) => {
     const origin = req.get('origin');
     if (!origin) return next();
-    const sameOrigin = origin === `${req.protocol}://${req.get('host')}`;
+    // Compare hosts only: behind a TLS-terminating proxy without TRUST_PROXY the
+    // scheme would differ even for our own pages, and the host alone is what an
+    // attacker's site cannot forge.
+    let originHost = null;
+    try {
+      originHost = new URL(origin).host;
+    } catch {
+      originHost = null;
+    }
+    const sameOrigin = originHost !== null && originHost === req.get('host');
     if (!sameOrigin && allowed.has(origin)) {
       res.set('Access-Control-Allow-Origin', origin);
       res.set('Vary', 'Origin');
