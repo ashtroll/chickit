@@ -1,0 +1,410 @@
+'use strict';
+/**
+ * Orders: creation, customer tracking, staff workflow and admin reporting.
+ *
+ * Integrity rules enforced here:
+ *  - Prices, names and availability are always read from the database; the
+ *    browser only sends product ids and quantities.
+ *  - An order and its line items are written in one IMMEDIATE transaction.
+ *  - Each checkout attempt carries an Idempotency-Key; retrying the same
+ *    request returns the original order instead of creating a duplicate.
+ *  - Status changes follow the state machine in lib/orderStatus.js and use a
+ *    compare-and-set update, so two staff phones cannot both apply a change.
+ */
+const crypto = require('node:crypto');
+const { badRequest, notFound, conflict } = require('../lib/errors');
+const { canTransition, ACTIVE, TERMINAL, CUSTOMER_STAGE } = require('../lib/orderStatus');
+const { istDayBounds, parseIstDate, DAY_MS } = require('../lib/time');
+
+const ORDER_NUMBER_ALPHABET = 'ABCDEFGHJKMNPQRSTUVWXYZ23456789';
+
+function randomOrderNumber() {
+  let out = 'FC-';
+  for (let i = 0; i < 6; i++) out += ORDER_NUMBER_ALPHABET[crypto.randomInt(ORDER_NUMBER_ALPHABET.length)];
+  return out;
+}
+
+const fingerprint = (input) => crypto.createHash('sha256').update(JSON.stringify(input)).digest('hex');
+const rupees = (paise) => paise / 100;
+const placeholders = (n) => Array.from({ length: n }, () => '?').join(',');
+
+function createOrderService(db, config, logger) {
+  const deliveryFeePaise = config.deliveryFeeRupees * 100;
+
+  // Tracking tokens: "<order number>.<HMAC>". The HMAC uses the server secret
+  // plus a random per-order salt, so tokens cannot be guessed or forged from
+  // the order number alone.
+  function trackingToken(orderNumber, salt) {
+    const sig = crypto
+      .createHmac('sha256', config.sessionSecret)
+      .update(`track|${orderNumber}|${salt}`)
+      .digest('base64url');
+    return `${orderNumber}.${sig}`;
+  }
+
+  const stmt = {
+    byIdempotencyKey: db.prepare('SELECT id, request_fingerprint FROM orders WHERE idempotency_key = ?'),
+    orderNumberExists: db.prepare('SELECT 1 FROM orders WHERE order_number = ?'),
+    product: db.prepare('SELECT id, name, category, price_per_kg_paise, is_available FROM products WHERE id = ?'),
+    insertOrder: db.prepare(`
+      INSERT INTO orders (order_number, tracking_salt, idempotency_key, request_fingerprint, customer_name, phone,
+                          address, landmark, pincode, notes, payment_method, status, subtotal_paise,
+                          delivery_fee_paise, total_paise, created_at, updated_at)
+      VALUES (@orderNumber, @salt, @idempotencyKey, @fingerprint, @customerName, @phone, @address, @landmark,
+              @pincode, @notes, @paymentMethod, 'placed', @subtotal, @deliveryFee, @total, @now, @now)`),
+    insertItem: db.prepare(`
+      INSERT INTO order_items (order_id, product_id, product_name, category, price_per_kg_paise, quantity_half_kg,
+                               line_total_paise)
+      VALUES (?, ?, ?, ?, ?, ?, ?)`),
+    insertHistory: db.prepare(`
+      INSERT INTO order_status_history (order_id, from_status, to_status, reason, actor_role, session_id, created_at)
+      VALUES (?, ?, ?, ?, ?, ?, ?)`),
+    orderById: db.prepare('SELECT * FROM orders WHERE id = ?'),
+    orderByNumber: db.prepare('SELECT * FROM orders WHERE order_number = ?'),
+    itemsFor: db.prepare(
+      'SELECT * FROM order_items WHERE order_id IN (SELECT value FROM json_each(?)) ORDER BY order_id, id',
+    ),
+    historyFor: db.prepare(
+      'SELECT * FROM order_status_history WHERE order_id IN (SELECT value FROM json_each(?)) ORDER BY order_id, created_at, id',
+    ),
+    casStatus: db.prepare(`
+      UPDATE orders
+         SET status = @to, status_reason = @reason, updated_at = @now,
+             delivered_at = CASE WHEN @to = 'delivered' THEN @now ELSE delivered_at END,
+             closed_at = CASE WHEN @terminal = 1 THEN @now ELSE closed_at END
+       WHERE id = @id AND status = @from`),
+    latestId: db.prepare('SELECT COALESCE(MAX(id), 0) FROM orders').pluck(),
+  };
+
+  function attachDetails(rows, { history = true } = {}) {
+    if (!rows.length) return [];
+    const ids = JSON.stringify(rows.map((r) => r.id));
+    const itemsByOrder = new Map();
+    for (const item of stmt.itemsFor.all(ids)) {
+      if (!itemsByOrder.has(item.order_id)) itemsByOrder.set(item.order_id, []);
+      itemsByOrder.get(item.order_id).push(item);
+    }
+    const historyByOrder = new Map();
+    if (history) {
+      for (const h of stmt.historyFor.all(ids)) {
+        if (!historyByOrder.has(h.order_id)) historyByOrder.set(h.order_id, []);
+        historyByOrder.get(h.order_id).push(h);
+      }
+    }
+    return rows.map((row) => ({ row, items: itemsByOrder.get(row.id) || [], history: historyByOrder.get(row.id) || [] }));
+  }
+
+  const itemDto = (item) => ({
+    productId: item.product_id,
+    name: item.product_name,
+    category: item.category,
+    pricePerKg: rupees(item.price_per_kg_paise),
+    quantityKg: item.quantity_half_kg / 2,
+    lineTotal: rupees(item.line_total_paise),
+  });
+
+  /** Full order for staff screens (includes contact details and audit trail). */
+  function staffDto({ row, items, history }) {
+    return {
+      id: row.id,
+      orderNumber: row.order_number,
+      status: row.status,
+      statusReason: row.status_reason,
+      customerName: row.customer_name,
+      phone: row.phone,
+      address: row.address,
+      landmark: row.landmark,
+      pincode: row.pincode,
+      notes: row.notes,
+      paymentMethod: row.payment_method,
+      items: items.map(itemDto),
+      subtotal: rupees(row.subtotal_paise),
+      deliveryFee: rupees(row.delivery_fee_paise),
+      total: rupees(row.total_paise),
+      createdAt: row.created_at,
+      updatedAt: row.updated_at,
+      deliveredAt: row.delivered_at,
+      history: history.map((h) => ({
+        from: h.from_status,
+        to: h.to_status,
+        reason: h.reason,
+        by: h.actor_role,
+        at: h.created_at,
+      })),
+    };
+  }
+
+  /** Customer tracking view: simplified stages, masked phone, no internal ids. */
+  function customerDto({ row, items, history }) {
+    const stageTimes = {};
+    for (const h of history) {
+      const stage = CUSTOMER_STAGE[h.to_status];
+      if (!(stage in stageTimes)) stageTimes[stage] = h.created_at;
+    }
+    return {
+      orderNumber: row.order_number,
+      stage: CUSTOMER_STAGE[row.status],
+      isClosed: TERMINAL.includes(row.status),
+      cancelReason: CUSTOMER_STAGE[row.status] === 'cancelled' ? row.status_reason : '',
+      stageTimes,
+      customerName: row.customer_name,
+      phoneMasked: `******${row.phone.slice(-4)}`,
+      address: row.address,
+      landmark: row.landmark,
+      paymentMethod: row.payment_method,
+      items: items.map(({ product_name: name, quantity_half_kg: q, price_per_kg_paise: p, line_total_paise: t }) => ({
+        name,
+        quantityKg: q / 2,
+        pricePerKg: rupees(p),
+        lineTotal: rupees(t),
+      })),
+      subtotal: rupees(row.subtotal_paise),
+      deliveryFee: rupees(row.delivery_fee_paise),
+      total: rupees(row.total_paise),
+      createdAt: row.created_at,
+      updatedAt: row.updated_at,
+    };
+  }
+
+  function loadOne(id) {
+    const row = stmt.orderById.get(id);
+    if (!row) throw notFound('Order not found.');
+    return attachDetails([row])[0];
+  }
+
+  const createTx = db.transaction((input, idempotencyKey) => {
+    const fp = fingerprint(input);
+    const existing = stmt.byIdempotencyKey.get(idempotencyKey);
+    if (existing) {
+      if (existing.request_fingerprint !== fp) {
+        throw conflict('This checkout was already submitted with different details. Please refresh and try again.', 'IDEMPOTENCY_KEY_REUSED');
+      }
+      return { id: existing.id, replayed: true };
+    }
+
+    const lines = [];
+    const unavailable = [];
+    const missing = [];
+    for (const { productId, halfUnits } of input.items) {
+      const product = stmt.product.get(productId);
+      if (!product) missing.push(productId);
+      else if (product.is_available !== 1) unavailable.push({ productId, name: product.name });
+      else {
+        // price is whole rupees (even paise), so half-kg multiples stay integral
+        const lineTotal = (product.price_per_kg_paise * halfUnits) / 2;
+        lines.push({ product, halfUnits, lineTotal });
+      }
+    }
+    if (missing.length) {
+      throw badRequest('Some products in your cart no longer exist. Please review your cart.', { missingProductIds: missing });
+    }
+    if (unavailable.length) {
+      throw conflict(
+        `Sold out today: ${unavailable.map((u) => u.name).join(', ')}. Remove it from your cart to continue.`,
+        'PRODUCT_UNAVAILABLE',
+        { unavailable },
+      );
+    }
+
+    const subtotal = lines.reduce((sum, l) => sum + l.lineTotal, 0);
+    let orderNumber = randomOrderNumber();
+    while (stmt.orderNumberExists.get(orderNumber)) orderNumber = randomOrderNumber();
+    const now = Date.now();
+    const info = stmt.insertOrder.run({
+      orderNumber,
+      salt: crypto.randomBytes(16).toString('hex'),
+      idempotencyKey,
+      fingerprint: fp,
+      customerName: input.customerName,
+      phone: input.phone,
+      address: input.address,
+      landmark: input.landmark,
+      pincode: input.pincode,
+      notes: input.notes,
+      paymentMethod: input.paymentMethod,
+      subtotal,
+      deliveryFee: deliveryFeePaise,
+      total: subtotal + deliveryFeePaise,
+      now,
+    });
+    const orderId = Number(info.lastInsertRowid);
+    for (const l of lines) {
+      stmt.insertItem.run(orderId, l.product.id, l.product.name, l.product.category, l.product.price_per_kg_paise, l.halfUnits, l.lineTotal);
+    }
+    stmt.insertHistory.run(orderId, null, 'placed', '', 'customer', null, now);
+    return { id: orderId, replayed: false };
+  });
+
+  function buildFilters({ status, q, from, to }) {
+    const where = [];
+    const params = [];
+    if (status === 'active' || status === 'closed') {
+      const group = status === 'active' ? ACTIVE : TERMINAL;
+      where.push(`status IN (${placeholders(group.length)})`);
+      params.push(...group);
+    } else if (status) {
+      where.push('status = ?');
+      params.push(status);
+    }
+    if (q) {
+      const like = `%${q.replace(/[\\%_]/g, (c) => `\\${c}`)}%`;
+      const digits = q.replace(/\D/g, '');
+      const clauses = ["order_number LIKE ? ESCAPE '\\'", "customer_name LIKE ? ESCAPE '\\'", "address LIKE ? ESCAPE '\\'"];
+      params.push(like, like, like);
+      if (digits.length >= 3) {
+        clauses.push('phone LIKE ?');
+        params.push(`%${digits}%`);
+      }
+      where.push(`(${clauses.join(' OR ')})`);
+    }
+    if (from !== null) {
+      where.push('created_at >= ?');
+      params.push(from);
+    }
+    if (to !== null) {
+      where.push('created_at < ?');
+      params.push(to);
+    }
+    return { sql: where.length ? `WHERE ${where.join(' AND ')}` : '', params };
+  }
+
+  return {
+    trackingToken,
+
+    create(input, idempotencyKey) {
+      const { id, replayed } = createTx.immediate(input, idempotencyKey);
+      const detail = loadOne(id);
+      if (!replayed) logger.info('order placed', { orderId: id, items: detail.items.length });
+      return {
+        replayed,
+        order: customerDto(detail),
+        trackingToken: trackingToken(detail.row.order_number, detail.row.tracking_salt),
+      };
+    },
+
+    /** Returns the order only when the token's signature matches. */
+    getByTrackingToken(token) {
+      const match = typeof token === 'string' ? /^(FC-[A-Z0-9]{6})\.([A-Za-z0-9_-]{43})$/.exec(token) : null;
+      if (!match) throw notFound('Order not found. Check your tracking link.');
+      const row = stmt.orderByNumber.get(match[1]);
+      // Both strings are "FC-XXXXXX." + 43 base64url chars, so lengths always match.
+      const valid =
+        row && crypto.timingSafeEqual(Buffer.from(trackingToken(row.order_number, row.tracking_salt)), Buffer.from(token));
+      if (!valid) throw notFound('Order not found. Check your tracking link.');
+      return customerDto(attachDetails([row])[0]);
+    },
+
+    getStaff(id) {
+      return staffDto(loadOne(id));
+    },
+
+    /**
+     * Butcher board: every open order plus orders closed in the last 18 hours,
+     * newest first. latestOrderId lets the panel detect brand-new orders.
+     */
+    listBoard() {
+      const since = Date.now() - 18 * 60 * 60 * 1000;
+      const rows = db
+        .prepare(
+          `SELECT * FROM orders
+            WHERE status IN (${placeholders(ACTIVE.length)}) OR (closed_at IS NOT NULL AND closed_at >= ?)
+            ORDER BY created_at DESC LIMIT 300`,
+        )
+        .all(...ACTIVE, since);
+      return { orders: attachDetails(rows).map(staffDto), latestOrderId: stmt.latestId.get() };
+    },
+
+    changeStatus(id, { status, reason, expectedStatus }, actor) {
+      const result = db.transaction(() => {
+        const row = stmt.orderById.get(id);
+        if (!row) throw notFound('Order not found.');
+        if (expectedStatus && row.status !== expectedStatus) {
+          throw conflict(`This order is already "${row.status.replace(/_/g, ' ')}". The list has been refreshed.`, 'STATUS_CHANGED', {
+            currentStatus: row.status,
+          });
+        }
+        if (!canTransition(row.status, status)) {
+          throw conflict(`Cannot change an order from "${row.status}" to "${status}".`, 'INVALID_TRANSITION', {
+            currentStatus: row.status,
+          });
+        }
+        const now = Date.now();
+        const changed = stmt.casStatus.run({
+          id,
+          from: row.status,
+          to: status,
+          reason,
+          now,
+          terminal: TERMINAL.includes(status) ? 1 : 0,
+        }).changes;
+        if (changed !== 1) throw conflict('This order was changed by someone else. Please refresh.', 'STATUS_CHANGED');
+        stmt.insertHistory.run(id, row.status, status, reason, actor.role, actor.sessionId, now);
+        return row.status;
+      }).immediate();
+      logger.info('order status changed', { orderId: id, from: result, to: status, by: actor.role });
+      return this.getStaff(id);
+    },
+
+    /** Searchable, paginated order list for the admin panel. */
+    listAdmin({ status = '', q = '', from = '', to = '', page = 1, pageSize = 25 }) {
+      const fromMs = from ? parseIstDate(from) : null;
+      const toMs = to ? parseIstDate(to) : null;
+      if (from && fromMs === null) throw badRequest('Invalid "from" date.', { from: 'Use YYYY-MM-DD.' });
+      if (to && toMs === null) throw badRequest('Invalid "to" date.', { to: 'Use YYYY-MM-DD.' });
+      const filters = buildFilters({ status, q, from: fromMs, to: toMs === null ? null : toMs + DAY_MS });
+      const total = db.prepare(`SELECT COUNT(*) FROM orders ${filters.sql}`).pluck().get(...filters.params);
+      const rows = db
+        .prepare(`SELECT * FROM orders ${filters.sql} ORDER BY created_at DESC, id DESC LIMIT ? OFFSET ?`)
+        .all(...filters.params, pageSize, (page - 1) * pageSize);
+      return {
+        orders: attachDetails(rows, { history: false }).map(staffDto),
+        total,
+        page,
+        pageSize,
+        pages: Math.max(1, Math.ceil(total / pageSize)),
+      };
+    },
+
+    /**
+     * Revenue definitions:
+     *  - realised revenue = totals of DELIVERED orders only (today = delivered today, IST);
+     *  - pending value    = totals of orders still in progress;
+     *  - rejected / cancelled orders never count as revenue.
+     */
+    dashboard(now = Date.now()) {
+      const { start, end } = istDayBounds(now);
+      const active = placeholders(ACTIVE.length);
+      const row = db
+        .prepare(
+          `SELECT
+             COUNT(*)                                                                        AS totalOrders,
+             COALESCE(SUM(created_at >= @start AND created_at < @end), 0)                    AS todayOrders,
+             COALESCE(SUM(CASE WHEN status = 'delivered' AND delivered_at >= @start AND delivered_at < @end
+                               THEN total_paise END), 0)                                     AS todayRevenue,
+             COALESCE(SUM(CASE WHEN status = 'delivered' THEN total_paise END), 0)          AS allTimeRevenue,
+             COALESCE(SUM(status = 'delivered'), 0)                                          AS deliveredOrders,
+             COALESCE(SUM(status = 'delivered' AND delivered_at >= @start AND delivered_at < @end), 0) AS todayDelivered,
+             COALESCE(SUM(status IN ('rejected', 'cancelled')), 0)                           AS rejectedOrCancelled
+           FROM orders`,
+        )
+        .get({ start, end });
+      const pending = db
+        .prepare(`SELECT COUNT(*) AS n, COALESCE(SUM(total_paise), 0) AS value FROM orders WHERE status IN (${active})`)
+        .get(...ACTIVE);
+      return {
+        totalOrders: row.totalOrders,
+        todayOrders: row.todayOrders,
+        todayRevenue: rupees(row.todayRevenue),
+        todayDelivered: row.todayDelivered,
+        allTimeRevenue: rupees(row.allTimeRevenue),
+        inProgressOrders: pending.n,
+        inProgressValue: rupees(pending.value),
+        deliveredOrders: row.deliveredOrders,
+        rejectedOrCancelledOrders: row.rejectedOrCancelled,
+        dayStart: start,
+      };
+    },
+  };
+}
+
+module.exports = { createOrderService };

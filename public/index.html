@@ -1,0 +1,195 @@
+<!doctype html>
+<html lang="en-IN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <title>FreshCut | Fresh chicken, cut to order</title>
+  <meta name="description" content="Order fresh chicken from your local FreshCut butcher. Cut when you order, delivered to your door. Pay cash or UPI on delivery.">
+  <meta name="theme-color" content="#E4002B">
+  <link rel="icon" href="/img/favicon.svg" type="image/svg+xml">
+  <link rel="preload" href="/fonts/archivo-latin-wdth.woff2" as="font" type="font/woff2" crossorigin>
+  <link rel="stylesheet" href="/css/app.css">
+  <link rel="stylesheet" href="/css/staff.css">
+  <script type="module" src="/js/main.js"></script>
+</head>
+<body>
+  <a class="skip-link" href="#main">Skip to content</a>
+
+  <!-- ============ Customer storefront ============ -->
+  <div id="view-store" class="view" hidden>
+    <header class="site-header">
+      <div class="wrap site-header__inner">
+        <a class="brand" href="/" aria-label="FreshCut home">
+          <span class="brand__mark" aria-hidden="true"></span>
+          <span class="brand__name">FreshCut</span>
+        </a>
+        <button type="button" class="cart-button" id="cart-open" aria-haspopup="dialog" aria-controls="cart-drawer">
+          <svg aria-hidden="true" viewBox="0 0 24 24" width="22" height="22"><path d="M6 6h15l-1.5 9h-12z M6 6 5 3H2 M9 20a1 1 0 1 0 0-.01 M18 20a1 1 0 1 0 0-.01" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>
+          <span>Cart</span>
+          <span class="cart-button__count" id="cart-count" aria-live="polite">0</span>
+        </button>
+      </div>
+    </header>
+
+    <main id="main" tabindex="-1">
+      <div class="wrap" id="active-order-banner" hidden></div>
+
+      <section class="hero" aria-labelledby="hero-title">
+        <div class="wrap hero__inner">
+          <div class="hero__copy">
+            <h1 id="hero-title" class="hero__title">Cut when you order. <span class="hero__line">At your door, fresh.</span></h1>
+            <p class="hero__lede">Chicken from your local FreshCut butcher, cleaned and cut by hand after your order comes in. Pay cash or UPI when it arrives.</p>
+            <button type="button" class="btn btn--primary btn--lg" id="hero-shop">Choose your cuts</button>
+          </div>
+          <div class="hero__media" aria-hidden="true">
+            <img src="/img/hero.webp" alt="" width="1200" height="675" fetchpriority="high" class="hero__img" id="hero-img">
+          </div>
+        </div>
+      </section>
+
+      <section class="steps wrap" aria-labelledby="steps-title">
+        <h2 id="steps-title" class="visually-hidden">How ordering works</h2>
+        <ol class="steps__list">
+          <li><strong>Pick your cuts</strong><span>Add 0.5 kg at a time. Prices are per kg.</span></li>
+          <li><strong>We cut it fresh</strong><span>Your order is cleaned and cut after you place it.</span></li>
+          <li><strong>Pay at your door</strong><span>Cash or UPI to the rider on delivery.</span></li>
+        </ol>
+      </section>
+
+      <section class="menu wrap" id="menu" aria-labelledby="menu-title">
+        <div class="menu__head">
+          <h2 id="menu-title" class="section-title">Today's counter</h2>
+          <div class="chips" id="category-chips" role="toolbar" aria-label="Filter by category"></div>
+        </div>
+        <div id="product-status" class="status-region" role="status" aria-live="polite"></div>
+        <ul class="product-grid" id="product-grid" aria-label="Products"></ul>
+      </section>
+    </main>
+
+    <footer class="site-footer">
+      <div class="wrap site-footer__inner">
+        <p class="site-footer__brand">FreshCut</p>
+        <p>Fresh chicken from your local butcher. Payment is collected at delivery only, by cash or UPI.</p>
+        <p id="footer-phone"></p>
+      </div>
+    </footer>
+
+    <!-- Cart drawer (dialog) -->
+    <div class="drawer-backdrop" id="cart-backdrop" hidden></div>
+    <aside class="drawer" id="cart-drawer" role="dialog" aria-modal="true" aria-labelledby="cart-title" hidden>
+      <div class="drawer__head">
+        <h2 class="drawer__title" id="cart-title">Your cart</h2>
+        <button type="button" class="icon-btn" id="cart-close" aria-label="Close cart">
+          <svg aria-hidden="true" viewBox="0 0 24 24" width="22" height="22"><path d="M6 6l12 12M18 6 6 18" stroke="currentColor" stroke-width="2.4" stroke-linecap="round"/></svg>
+        </button>
+      </div>
+
+      <div class="drawer__body" id="cart-step">
+        <ul class="cart-lines" id="cart-lines"></ul>
+        <div class="cart-empty" id="cart-empty" hidden>
+          <p class="cart-empty__title">Your cart is empty</p>
+          <p>Add a cut from today's counter to get started.</p>
+          <button type="button" class="btn btn--outline" id="cart-browse">Browse cuts</button>
+        </div>
+      </div>
+
+      <form class="drawer__body checkout" id="checkout-form" novalidate hidden>
+        <button type="button" class="link-btn" id="checkout-back">Back to cart</button>
+        <h3 class="checkout__title">Delivery details</h3>
+        <div class="form-alert" id="checkout-alert" role="alert" hidden></div>
+        <div class="field">
+          <label for="c-name">Your name</label>
+          <input id="c-name" name="customerName" autocomplete="name" required minlength="2" maxlength="80">
+          <p class="field__error" id="c-name-error"></p>
+        </div>
+        <div class="field">
+          <label for="c-phone">Mobile number</label>
+          <div class="input-prefix"><span aria-hidden="true">+91</span>
+            <input id="c-phone" name="phone" type="tel" inputmode="numeric" autocomplete="tel-national" required maxlength="14" aria-describedby="c-phone-hint c-phone-error">
+          </div>
+          <p class="field__hint" id="c-phone-hint">The rider will call this number.</p>
+          <p class="field__error" id="c-phone-error"></p>
+        </div>
+        <div class="field">
+          <label for="c-address">Full delivery address</label>
+          <textarea id="c-address" name="address" rows="3" autocomplete="street-address" required minlength="10" maxlength="300" aria-describedby="c-address-hint c-address-error"></textarea>
+          <p class="field__hint" id="c-address-hint">House or flat number, building, street and area.</p>
+          <p class="field__error" id="c-address-error"></p>
+        </div>
+        <div class="field-row">
+          <div class="field">
+            <label for="c-landmark">Landmark <span class="optional">(optional)</span></label>
+            <input id="c-landmark" name="landmark" maxlength="100">
+            <p class="field__error" id="c-landmark-error"></p>
+          </div>
+          <div class="field field--short">
+            <label for="c-pincode">PIN code <span class="optional">(optional)</span></label>
+            <input id="c-pincode" name="pincode" inputmode="numeric" autocomplete="postal-code" maxlength="6">
+            <p class="field__error" id="c-pincode-error"></p>
+          </div>
+        </div>
+        <div class="field">
+          <label for="c-notes">Note for the butcher <span class="optional">(optional)</span></label>
+          <input id="c-notes" name="notes" maxlength="200" placeholder="e.g. small pieces, keep skin on">
+          <p class="field__error" id="c-notes-error"></p>
+        </div>
+        <fieldset class="field pay-options">
+          <legend>Payment at delivery</legend>
+          <label class="pay-option"><input type="radio" name="paymentMethod" value="cod" checked><span><strong>Cash on delivery</strong><small>Pay the rider in cash.</small></span></label>
+          <label class="pay-option"><input type="radio" name="paymentMethod" value="upi_on_delivery"><span><strong>UPI on delivery</strong><small>Scan and pay the rider when your order arrives.</small></span></label>
+          <p class="field__error" id="c-paymentMethod-error"></p>
+        </fieldset>
+      </form>
+
+      <div class="drawer__foot" id="cart-foot" hidden>
+        <dl class="totals">
+          <div><dt>Subtotal</dt><dd id="cart-subtotal">₹0</dd></div>
+          <div><dt>Delivery</dt><dd id="cart-delivery">Free</dd></div>
+          <div class="totals__grand"><dt>Total to pay at delivery</dt><dd id="cart-total">₹0</dd></div>
+        </dl>
+        <button type="button" class="btn btn--primary btn--block btn--lg" id="cart-checkout">Checkout</button>
+        <button type="submit" form="checkout-form" class="btn btn--primary btn--block btn--lg" id="place-order" hidden>Place order</button>
+        <p class="drawer__note">Final prices are confirmed by the shop when you place the order.</p>
+      </div>
+    </aside>
+  </div>
+
+  <!-- ============ Order tracking ============ -->
+  <div id="view-track" class="view" hidden>
+    <header class="site-header">
+      <div class="wrap site-header__inner">
+        <a class="brand" href="/" aria-label="FreshCut home"><span class="brand__mark" aria-hidden="true"></span><span class="brand__name">FreshCut</span></a>
+        <a class="btn btn--outline btn--sm" href="/">Order more</a>
+      </div>
+    </header>
+    <main class="wrap track" id="track-root" tabindex="-1" aria-live="polite"></main>
+  </div>
+
+  <!-- ============ Staff (butcher + admin) ============ -->
+  <div id="view-staff" class="view staff" hidden>
+    <header class="staff-bar">
+      <div class="staff-bar__inner">
+        <span class="brand brand--small"><span class="brand__mark" aria-hidden="true"></span><span class="brand__name">FreshCut</span></span>
+        <span class="staff-bar__role" id="staff-role"></span>
+        <div class="staff-bar__actions" id="staff-actions"></div>
+      </div>
+    </header>
+    <div class="conn-banner" id="conn-banner" role="status" hidden></div>
+    <main class="staff-main" id="staff-root" tabindex="-1"></main>
+  </div>
+
+  <!-- Shared UI -->
+  <div class="toasts" id="toasts" aria-live="polite" aria-atomic="false"></div>
+  <dialog class="modal" id="modal" aria-labelledby="modal-title">
+    <form method="dialog" class="modal__form" id="modal-form" novalidate>
+      <h2 class="modal__title" id="modal-title"></h2>
+      <div class="modal__body" id="modal-body"></div>
+      <div class="modal__actions">
+        <button type="button" class="btn btn--outline" id="modal-cancel" value="cancel">Cancel</button>
+        <button type="submit" class="btn btn--primary" id="modal-confirm" value="confirm">Confirm</button>
+      </div>
+    </form>
+  </dialog>
+  <noscript><p class="noscript">FreshCut needs JavaScript to take orders. Please enable it, or call the shop.</p></noscript>
+</body>
+</html>
