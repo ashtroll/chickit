@@ -94,7 +94,7 @@ The frontend is HTML, CSS and vanilla JavaScript ES modules: no framework and no
 ## 2. Folder structure
 
 ```
-freshcut/
+Chickit/
 ├── package.json / package-lock.json   dependencies and npm scripts
 ├── .env.example                        every setting, documented
 ├── .gitignore                          keeps .env, data/, backups out of git
@@ -248,7 +248,7 @@ Linux, so no compiler is needed.
 1. Install dependencies:
 
    ```bash
-   cd freshcut
+   cd Chickit
    ```
 
    ```bash
@@ -307,7 +307,7 @@ will be lost. Disks are only available on paid instance types (Starter or above)
 1. **Create a GitHub repository** (private is fine) and push the project:
 
    ```bash
-   git remote add origin git@github.com:<you>/freshcut.git
+   git remote add origin git@github.com:<you>/Chickit.git
    ```
 
    ```bash
@@ -416,7 +416,7 @@ sudo -iu freshcut
 ```
 
 ```bash
-git clone https://github.com/<you>/freshcut.git ~/app && cd ~/app && npm ci --omit=dev
+git clone https://github.com/<you>/Chickit.git ~/app && cd ~/app && npm ci --omit=dev
 ```
 
 ```bash
