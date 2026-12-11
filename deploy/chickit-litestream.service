@@ -1,0 +1,25 @@
+# systemd unit: keeps Litestream streaming the shop database to S3.
+# Install (README section 7, step 10):
+#   sudo cp /home/chickit/app/deploy/chickit-litestream.service /etc/systemd/system/
+#   sudo systemctl daemon-reload && sudo systemctl enable --now chickit-litestream
+[Unit]
+Description=Litestream: off-server copy of the Chickit database
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+User=chickit
+Group=chickit
+# The same .env as the app; Litestream only uses the LITESTREAM_* values.
+EnvironmentFile=/home/chickit/app/.env
+ExecStart=/usr/bin/litestream replicate -config /home/chickit/app/deploy/litestream-vps.yml
+Restart=always
+RestartSec=5
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=read-only
+ReadWritePaths=/var/lib/chickit
+PrivateTmp=true
+
+[Install]
+WantedBy=multi-user.target
