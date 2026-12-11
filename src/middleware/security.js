@@ -6,6 +6,9 @@
 const helmet = require('helmet');
 const { forbidden } = require('../lib/errors');
 
+// Map pictures for the checkout map pin (OpenStreetMap's standard tiles).
+const MAP_TILES = ['https://tile.openstreetmap.org'];
+
 const RAZORPAY = {
   script: ['https://checkout.razorpay.com'],
   frame: ['https://api.razorpay.com', 'https://checkout.razorpay.com'],
@@ -24,7 +27,7 @@ function securityHeaders(config) {
         'script-src': ["'self'", ...RAZORPAY.script],
         'style-src': ["'self'"],
         'style-src-attr': ["'unsafe-inline'"], // checkout.js positions its overlay with inline styles
-        'img-src': ["'self'", 'data:', 'blob:', ...RAZORPAY.img],
+        'img-src': ["'self'", 'data:', 'blob:', ...RAZORPAY.img, ...MAP_TILES],
         'font-src': ["'self'"],
         'connect-src': ["'self'", ...RAZORPAY.connect],
         'frame-src': RAZORPAY.frame,

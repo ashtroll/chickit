@@ -863,6 +863,21 @@ In development, `SMS_PROVIDER=console` sends nothing: the code is shown on the c
 screen and in the server log. The server refuses to start in production with that
 setting while `OTP_REQUIRED=true`.
 
+### Map pin at checkout
+
+Customers can tap **Pin your door on the map**. A map opens (Leaflet with OpenStreetMap
+tiles), **Find my location** brings it close to them, and they move the map until the
+fixed pin sits on their door, then confirm. The rider's **Directions** button opens Google
+Maps to that exact spot. The pin is optional, is deleted when the order closes, and a
+pin set while zoomed far out is refused (the map zooms in first).
+
+- `SHOP_LAT` / `SHOP_LNG` set where the map opens when the phone can't find the customer.
+- Leaflet is served from `public/vendor/leaflet/` (no third-party script). Map pictures
+  come from `tile.openstreetmap.org`, which is allowed in the Content-Security-Policy.
+- OpenStreetMap's free tiles are fine for a small shop. Their tile policy asks heavy users
+  to move to a paid tile provider; swapping is one URL in `public/js/mappin.js` (plus
+  the CSP entry in `src/middleware/security.js`).
+
 ### Policy pages
 
 Five pages are served by the server itself, so they work without JavaScript and
