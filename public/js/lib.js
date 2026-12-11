@@ -47,10 +47,23 @@ export function timeAgo(ms) {
   return hours < 24 ? `${hours} h ${mins % 60} min ago` : formatDateTime(ms);
 }
 
-export const PAYMENT_LABELS = { cod: 'Cash on delivery', upi_on_delivery: 'UPI on delivery' };
+export const PAYMENT_LABELS = { online: 'Paid online', cod: 'Cash on delivery', upi_on_delivery: 'UPI on delivery' };
+export const PAYMENT_STATUS_LABELS = {
+  pending: 'Awaiting payment',
+  paid: 'Paid',
+  expired: 'Not paid',
+  refund_pending: 'Refund in progress',
+  refunded: 'Refunded',
+  refund_failed: 'Refund failed',
+};/** Method plus, for online orders, where the money is. */
+export function paymentSummary(order) {
+  if (order.paymentMethod !== 'online') return PAYMENT_LABELS[order.paymentMethod] || order.paymentMethod;
+  if (order.paymentStatus === 'paid') return 'Paid online';
+  return `Online: ${PAYMENT_STATUS_LABELS[order.paymentStatus] || order.paymentStatus}`;
+}
 
 /** sessionStorage key holding the tracking token of the order placed in this tab. */
-export const JUST_PLACED_KEY = 'freshcut.justPlaced';
+export const JUST_PLACED_KEY = 'chickit.justPlaced';
 
 /** tel: link for a free-form shop phone number (keeps only digits and +). */
 export const telHref = (phone) => `tel:${phone.replace(/[^\d+]/g, '')}`;

@@ -1,6 +1,6 @@
 // Admin panel (#admin): sales overview, searchable order history and product management.
-import { el, $, formatINR, formatKg, formatDateTime, createPoller, toast, confirmDialog, withBusy, showFieldErrors, PAYMENT_LABELS } from './lib.js';
-import { getToken, staffApi, renderLogin, setStaffBar, logoutButton, tabBar, statusBadge, setConnectionBanner, STATUS_LABEL } from './staff-common.js';
+import { el, $, formatINR, formatKg, formatDateTime, createPoller, toast, confirmDialog, withBusy, showFieldErrors, paymentSummary } from './lib.js';
+import { getToken, staffApi, renderLogin, setStaffBar, logoutButton, tabBar, statusBadge, setConnectionBanner, receiptButton, downloadFile, STATUS_LABEL } from './staff-common.js';
 
 const ROLE = 'admin';
 const MAX_IMAGE_BYTES = 5 * 1024 * 1024;
@@ -13,6 +13,8 @@ let tabs = null;
 let dashPoller = null;
 let currentTab = 'overview';
 const orderQuery = { q: '', status: '', from: '', to: '', page: 1 };
+const customerQuery = { q: '', consent: '', product: '', minOrders: '', activeDays: '', inactiveDays: '', page: 1 };
+let productOptions = [];
 let searchTimer = null;
 let products = [];
 
@@ -126,6 +128,34 @@ async function loadOrders() {
   }
 }
 
+/** Payment method, gateway reference and, for a failed refund, a retry button. */
+function paymentCell(o) {
+  const retry =
+    o.paymentStatus === 'refund_failed'
+      ? el('button', {
+          type: 'button',
+          class: 'btn btn--outline btn--sm',
+          text: 'Retry refund',
+          onclick: (event) =>
+            withBusy(event.currentTarget, async () => {
+              try {
+                const updated = await call(`/api/admin/orders/${o.id}/refund`, { method: 'POST' });
+                toast(updated.paymentStatus === 'refund_failed' ? `Refund failed again: ${updated.payment?.refundError || 'see logs'}` : 'Refund started.', updated.paymentStatus === 'refund_failed' ? 'error' : 'success', 6000);
+                loadOrders();
+              } catch (err) {
+                if (err.status !== 401) toast(err.message, 'error', 6000);
+              }
+            }),
+        })
+      : null;
+  return [
+    paymentSummary(o),
+    o.payment?.paymentId ? el('p', { class: 'cell-note' }, o.payment.paymentId) : null,
+    o.payment?.refundError && o.paymentStatus === 'refund_failed' ? el('p', { class: 'cell-note' }, o.payment.refundError) : null,
+    retry,
+  ];
+}
+
 function renderOrderTable(host, data) {
   if (!data.orders.length) {
     host.replaceChildren(el('p', { class: 'empty-state' }, 'No orders match these filters.'));
@@ -142,8 +172,9 @@ function renderOrderTable(host, data) {
       el('td', { class: 'addr' }, o.address, o.landmark ? ` (near ${o.landmark})` : ''),
       el('td', {}, el('ul', { class: 'cell-list' }, o.items.map((i) => el('li', {}, `${i.name}: ${formatKg(i.quantityKg)}`)))),
       el('td', { class: 'num nowrap' }, formatINR(o.total)),
-      el('td', {}, PAYMENT_LABELS[o.paymentMethod]),
+      el('td', {}, paymentCell(o)),
       el('td', {}, statusBadge(o.status), o.statusReason ? el('p', { class: 'cell-note' }, o.statusReason) : null),
+      el('td', {}, receiptButton(ROLE, o, { onExpired })),
     ),
   );
   const pager = el(
@@ -181,7 +212,7 @@ function renderOrderTable(host, data) {
         el(
           'thead',
           {},
-          el('tr', {}, ['Order', 'Date', 'Customer', 'Phone', 'Address', 'Items', 'Total', 'Payment', 'Status'].map((h) => el('th', { scope: 'col' }, h))),
+          el('tr', {}, ['Order', 'Date', 'Customer', 'Phone', 'Address', 'Items', 'Total', 'Payment', 'Status', 'Receipt'].map((h) => el('th', { scope: 'col' }, h))),
         ),
         el('tbody', {}, rows),
       ),
@@ -382,6 +413,242 @@ async function renderProductsTab() {
   );
 }
 
+// ---------------- Customers ----------------
+const CUSTOMER_FILTER_KEYS = ['q', 'consent', 'product', 'minOrders', 'activeDays', 'inactiveDays'];
+
+function customerParams(extra = {}) {
+  const params = new URLSearchParams(extra);
+  for (const k of CUSTOMER_FILTER_KEYS) if (customerQuery[k]) params.set(k, customerQuery[k]);
+  return params;
+}
+
+function customerFilters() {
+  const field = (id, label, control) => el('div', { class: 'field' }, el('label', { for: id }, label), control);
+  const search = el('input', { id: 'cf-q', type: 'search', value: customerQuery.q, placeholder: 'Name or phone', maxlength: 80 });
+  search.addEventListener('input', () => {
+    clearTimeout(searchTimer);
+    searchTimer = setTimeout(() => {
+      customerQuery.q = search.value.trim();
+      customerQuery.page = 1;
+      loadCustomers();
+    }, 300);
+  });
+  const consent = el(
+    'select',
+    { id: 'cf-consent' },
+    el('option', { value: '' }, 'Everyone'),
+    el('option', { value: 'yes' }, 'Opted in to offers'),
+    el('option', { value: 'no' }, 'Not opted in'),
+  );
+  const product = el(
+    'select',
+    { id: 'cf-product' },
+    el('option', { value: '' }, 'Any product'),
+    productOptions.map((name) => el('option', { value: name }, name)),
+  );
+  const minOrders = el(
+    'select',
+    { id: 'cf-min' },
+    [['', 'Any'], ['2', '2 or more'], ['3', '3 or more'], ['5', '5 or more'], ['10', '10 or more']].map(([v, l]) => el('option', { value: v }, l)),
+  );
+  const recency = el(
+    'select',
+    { id: 'cf-recency' },
+    [
+      ['', 'Any time'],
+      ['active:7', 'Ordered in last 7 days'],
+      ['active:30', 'Ordered in last 30 days'],
+      ['inactive:30', 'No order for 30+ days'],
+      ['inactive:60', 'No order for 60+ days'],
+    ].map(([v, l]) => el('option', { value: v }, l)),
+  );
+  consent.value = customerQuery.consent;
+  product.value = customerQuery.product;
+  minOrders.value = customerQuery.minOrders;
+  recency.value = customerQuery.activeDays ? `active:${customerQuery.activeDays}` : customerQuery.inactiveDays ? `inactive:${customerQuery.inactiveDays}` : '';
+  const onChange = () => {
+    const [kind, days] = recency.value.split(':');
+    Object.assign(customerQuery, {
+      consent: consent.value,
+      product: product.value,
+      minOrders: minOrders.value,
+      activeDays: kind === 'active' ? days : '',
+      inactiveDays: kind === 'inactive' ? days : '',
+      page: 1,
+    });
+    loadCustomers();
+  };
+  [consent, product, minOrders, recency].forEach((n) => n.addEventListener('change', onChange));
+  return el(
+    'div',
+    { class: 'filters' },
+    el('div', { class: 'field filters__search' }, el('label', { for: 'cf-q' }, 'Search'), search),
+    field('cf-consent', 'Offers', consent),
+    field('cf-product', 'Bought', product),
+    field('cf-min', 'Orders', minOrders),
+    field('cf-recency', 'Last order', recency),
+  );
+}
+
+function exportButtons() {
+  const button = (label, format, hint) =>
+    el('button', {
+      type: 'button',
+      class: 'btn btn--outline btn--sm',
+      text: label,
+      title: hint,
+      onclick: (event) =>
+        withBusy(event.currentTarget, () =>
+          downloadFile(ROLE, `/api/admin/customers/export?${customerParams({ format })}`, { fallbackName: `customers-${format}.csv`, onExpired }),
+        ),
+    });
+  return el(
+    'div',
+    { class: 'export-bar' },
+    el('p', { class: 'export-bar__note' }, 'Exports use the filters above and include only customers who opted in to offers.'),
+    el(
+      'div',
+      { class: 'export-bar__buttons' },
+      button('Export for Meta ads', 'meta', 'Facebook / Instagram Custom Audience file'),
+      button('Export for Google Ads', 'google', 'Google Ads Customer Match file'),
+      button('Export full list (Excel)', 'full', 'Names, phones, orders, spend and products bought'),
+    ),
+  );
+}
+
+async function withdrawConsent(customer) {
+  const ok = await confirmDialog({
+    title: `Stop offers for ${customer.name}?`,
+    body: 'Use this when the customer asks you to stop sending offers. Only the customer can opt in again, from their order page or at checkout.',
+    confirmLabel: 'Stop offers',
+    danger: true,
+    onConfirm: async () => {
+      try {
+        await call(`/api/admin/customers/${customer.id}/withdraw-consent`, { method: 'POST' });
+        return null;
+      } catch (err) {
+        return err.message;
+      }
+    },
+  });
+  if (ok) {
+    toast(`${customer.name} will not get offers.`, 'success');
+    loadCustomers();
+  }
+}
+
+function renderCustomerTable(host, data) {
+  const summary = el(
+    'p',
+    { class: 'panel-lede' },
+    `${data.total} customer${data.total === 1 ? '' : 's'} match. ${data.consentingCustomers} customer${data.consentingCustomers === 1 ? ' has' : 's have'} opted in to offers in total.`,
+  );
+  if (!data.customers.length) {
+    host.replaceChildren(summary, el('p', { class: 'empty-state' }, 'No customers match these filters.'));
+    return;
+  }
+  const rows = data.customers.map((c) =>
+    el(
+      'tr',
+      {},
+      el('th', { scope: 'row' }, c.name, c.phoneVerified ? el('span', { class: 'cell-note' }, ' (verified)') : null),
+      el('td', { class: 'nowrap' }, el('a', { href: `tel:+91${c.phone}` }, c.phone)),
+      el('td', { class: 'num' }, String(c.orders)),
+      el('td', { class: 'num nowrap' }, formatINR(c.spent)),
+      el('td', { class: 'nowrap' }, formatDateTime(c.lastOrderAt)),
+      el(
+        'td',
+        {},
+        c.products.length
+          ? el('ul', { class: 'cell-list' }, c.products.map((p) => el('li', {}, `${p.name}: ${formatKg(p.quantityKg)}`)))
+          : el('span', { class: 'cell-note' }, 'None delivered or open'),
+      ),
+      el(
+        'td',
+        {},
+        c.marketingConsent
+          ? [
+              el('span', { class: 'badge badge--delivered' }, 'Opted in'),
+              el('button', { type: 'button', class: 'link-btn', text: 'Stop offers', onclick: () => withdrawConsent(c) }),
+            ]
+          : el('span', { class: 'badge' }, 'No'),
+      ),
+    ),
+  );
+  const pager = el(
+    'nav',
+    { class: 'pager', 'aria-label': 'Customer pages' },
+    el('button', {
+      type: 'button',
+      class: 'btn btn--outline btn--sm',
+      disabled: data.page <= 1,
+      text: 'Previous',
+      onclick: () => {
+        customerQuery.page -= 1;
+        loadCustomers();
+      },
+    }),
+    el('p', {}, `Page ${data.page} of ${data.pages}`),
+    el('button', {
+      type: 'button',
+      class: 'btn btn--outline btn--sm',
+      disabled: data.page >= data.pages,
+      text: 'Next',
+      onclick: () => {
+        customerQuery.page += 1;
+        loadCustomers();
+      },
+    }),
+  );
+  host.replaceChildren(
+    summary,
+    el(
+      'div',
+      { class: 'table-scroll', tabindex: '0', role: 'region', 'aria-label': 'Customers table, scrolls sideways' },
+      el(
+        'table',
+        { class: 'data-table' },
+        el('thead', {}, el('tr', {}, ['Customer', 'Phone', 'Orders', 'Spent', 'Last order', 'Bought', 'Offers'].map((h) => el('th', { scope: 'col' }, h)))),
+        el('tbody', {}, rows),
+      ),
+    ),
+    pager,
+  );
+}
+
+async function loadCustomers() {
+  const results = $('#customer-results');
+  if (!results) return;
+  results.setAttribute('aria-busy', 'true');
+  try {
+    const data = await call(`/api/admin/customers?${customerParams({ page: String(customerQuery.page), pageSize: '25' })}`);
+    if (currentTab !== 'customers') return;
+    const firstLoad = !productOptions.length && data.productOptions.length;
+    productOptions = data.productOptions;
+    if (firstLoad) $('#customer-filters')?.replaceChildren(customerFilters());
+    renderCustomerTable(results, data);
+  } catch (err) {
+    if (err.status !== 401) results.replaceChildren(el('p', { class: 'notice notice--error' }, err.message));
+  } finally {
+    results.removeAttribute('aria-busy');
+  }
+}
+
+function renderCustomersTab() {
+  panel().replaceChildren(
+    el('h2', { class: 'panel-title' }, 'Customers'),
+    el(
+      'p',
+      { class: 'panel-lede' },
+      'Everyone who has ordered, with what they bought. Spend counts delivered orders; rejected and cancelled orders are left out.',
+    ),
+    el('div', { id: 'customer-filters' }, customerFilters()),
+    exportButtons(),
+    el('div', { id: 'customer-results', 'aria-live': 'polite' }),
+  );
+  loadCustomers();
+}
+
 // ---------------- Lifecycle ----------------
 function onExpired() {
   if (!active || awaitingLogin) return; // a second 401 while the login screen is already up
@@ -398,6 +665,7 @@ function selectTab(id) {
     dashPoller = createPoller(renderOverview, { interval: 15000, onStatus: (s) => s !== 'unauthorized' && setConnectionBanner(s) });
     dashPoller.start();
   } else if (id === 'orders') renderOrdersTab();
+  else if (id === 'customers') renderCustomersTab();
   else renderProductsTab();
 }
 
@@ -411,7 +679,7 @@ export async function startAdmin(message = '') {
     if (!active) return;
   }
   setStaffBar(ROLE, [logoutButton(ROLE, () => { stopAdmin(); startAdmin(); })]);
-  tabs = tabBar([{ id: 'overview', label: 'Overview' }, { id: 'orders', label: 'Orders' }, { id: 'products', label: 'Products' }], selectTab);
+  tabs = tabBar([{ id: 'overview', label: 'Overview' }, { id: 'orders', label: 'Orders' }, { id: 'customers', label: 'Customers' }, { id: 'products', label: 'Products' }], selectTab);
   $('#staff-root').replaceChildren(tabs.node, el('section', { id: 'staff-panel', class: 'staff-panel', role: 'tabpanel', tabindex: '-1' }));
   tabs.select(currentTab);
 }

@@ -1,10 +1,13 @@
 'use strict';
 /**
  * All /api routes. Authorization summary:
- *   public    : GET /api/config, GET /api/products, POST /api/orders, GET /api/orders/:trackingToken
+ *   public    : GET /api/config, GET /api/products, POST /api/otp/send, POST /api/otp/verify, POST /api/orders,
+ *               GET /api/orders/:trackingToken[/receipt], POST /api/orders/:trackingToken/marketing,
+ *               POST /api/orders/:trackingToken/pay, POST /api/orders/:trackingToken/payment/confirm
+ *   webhook   : POST /api/payments/razorpay/webhook (signed by Razorpay; mounted in app.js)
  *   any staff : POST /api/logout, GET /api/session
- *   butcher+  : /api/staff/*   (admins may also use these)
- *   admin     : POST/PUT/DELETE /api/products, /api/admin/*
+ *   butcher+  : /api/staff/*   (admins may also use these), including order receipts
+ *   admin     : POST/PUT/DELETE /api/products, /api/admin/* (including customers and audience exports)
  */
 const express = require('express');
 const { rateLimit } = require('express-rate-limit');
@@ -15,6 +18,8 @@ const {
   parseBoolean,
   cleanText,
   validateOrderInput,
+  validateOtpSend,
+  validateOtpVerify,
   validateIdempotencyKey,
   validateProductInput,
   validateStatusChange,
@@ -22,6 +27,7 @@ const {
 const { productImageUpload } = require('../middleware/upload');
 const { storeUploadedImage } = require('../services/images');
 const { ROLES } = require('../services/sessions');
+const { renderReceipt, receiptFilename } = require('../services/receipts');
 
 /** Express 4 does not forward rejected promises; this does. */
 const handle = (fn) => (req, res, next) => Promise.resolve(fn(req, res, next)).catch(next);
@@ -49,8 +55,26 @@ function idParam(req) {
   return id;
 }
 
+async function sendReceipt(res, config, order, copy) {
+  const shop = {
+    name: config.shopName,
+    address: config.shopAddress,
+    phone: config.shopPhone,
+    fssai: config.shopFssai,
+    gstin: config.shopGstin,
+  };
+  const pdf = await renderReceipt(order, copy, shop);
+  res.set({
+    'Content-Type': 'application/pdf',
+    'Content-Disposition': `attachment; filename="${receiptFilename(order.row.order_number, copy)}"`,
+    'Content-Length': String(pdf.length),
+    'Cache-Control': 'no-store',
+  });
+  res.end(pdf);
+}
+
 function createApiRouter({ config, services, auth }) {
-  const { sessions, products, orders } = services;
+  const { sessions, products, orders, otp, customers, payments } = services;
   const router = express.Router();
   const staffOnly = auth.requireRole('butcher', 'admin');
   const adminOnly = auth.requireRole('admin');
@@ -60,10 +84,33 @@ function createApiRouter({ config, services, auth }) {
   });
   const orderLimiter = limiter(10 * 60 * 1000, config.orderRateLimit, 'Too many orders from this network. Please call the shop.');
   const trackLimiter = limiter(60 * 1000, 120, 'Too many requests. Please slow down.');
+  const otpSendLimiter = limiter(15 * 60 * 1000, config.otpRateLimit, 'Too many codes requested from this network. Please try again later or call the shop.');
+  const otpVerifyLimiter = limiter(15 * 60 * 1000, 40, 'Too many attempts from this network. Please try again later.');
+  const payLimiter = limiter(10 * 60 * 1000, 60, 'Too many payment attempts. Please wait a few minutes.');
+
+  /** Checkout options for an unpaid online order, or null if the gateway is down (the customer can retry from the order page). */
+  async function checkoutOrNull(orderId) {
+    try {
+      return await payments.checkoutFor(orderId);
+    } catch (err) {
+      if (err.code === 'PAYMENT_GATEWAY_ERROR') return null;
+      throw err;
+    }
+  }
 
   // ---------- Public ----------
   router.get('/config', (_req, res) => {
-    res.json({ data: { businessName: 'FreshCut', deliveryFee: config.deliveryFeeRupees, shopPhone: config.shopPhone } });
+    res.json({
+      data: {
+        businessName: config.shopName,
+        deliveryFee: config.deliveryFeeRupees,
+        shopPhone: config.shopPhone,
+        otpRequired: config.otpRequired,
+        paymentMethods: config.paymentMethods,
+        paymentGateway: config.paymentGateway,
+        paymentTimeoutMinutes: config.paymentTimeoutMinutes,
+      },
+    });
   });
 
   router.get('/products', (_req, res) => {
@@ -74,10 +121,19 @@ function createApiRouter({ config, services, auth }) {
   router.post(
     '/orders',
     orderLimiter,
-    handle((req, res) => {
+    handle(async (req, res) => {
       const idempotencyKey = validateIdempotencyKey(req.get('idempotency-key'));
-      const input = validateOrderInput(req.body);
-      const result = orders.create(input, idempotencyKey);
+      const input = validateOrderInput(req.body, { paymentMethods: config.paymentMethods });
+      const phoneVerified = otp.isVerified(req.body.phoneVerificationToken, input.phone);
+      // A retry of an order that was already created is answered from the
+      // original even if the verification has expired in the meantime.
+      if (config.otpRequired && !phoneVerified && !orders.hasIdempotencyKey(idempotencyKey)) {
+        throw new AppError(403, 'PHONE_NOT_VERIFIED', 'Please verify your mobile number with the code we send by SMS.');
+      }
+      const result = orders.create(input, idempotencyKey, { phoneVerified });
+      if (result.order.paymentStatus === 'pending') {
+        result.payment = await checkoutOrNull(orders.idForTrackingToken(result.trackingToken));
+      }
       res.status(result.replayed ? 200 : 201).json({ data: result });
     }),
   );
@@ -88,6 +144,72 @@ function createApiRouter({ config, services, auth }) {
     handle((req, res) => {
       res.set('Cache-Control', 'no-store');
       res.json({ data: orders.getByTrackingToken(req.params.trackingToken) });
+    }),
+  );
+
+  // ---------- Online payment (the tracking token is the credential) ----------
+  router.post(
+    '/orders/:trackingToken/pay',
+    payLimiter,
+    handle(async (req, res) => {
+      const payment = await payments.checkoutFor(orders.idForTrackingToken(req.params.trackingToken));
+      res.json({ data: payment });
+    }),
+  );
+
+  router.post(
+    '/orders/:trackingToken/payment/confirm',
+    payLimiter,
+    handle(async (req, res) => {
+      const id = orders.idForTrackingToken(req.params.trackingToken);
+      const body = req.body || {};
+      await payments.confirm(id, {
+        gatewayOrderId: body.razorpay_order_id,
+        paymentId: body.razorpay_payment_id,
+        signature: body.razorpay_signature,
+        simulated: body.simulated === true,
+      });
+      res.json({ data: orders.getByTrackingToken(req.params.trackingToken) });
+    }),
+  );
+
+  // ---------- Phone verification (OTP) ----------
+  router.post(
+    '/otp/send',
+    otpSendLimiter,
+    handle(async (req, res) => {
+      const { phone } = validateOtpSend(req.body);
+      res.json({ data: await otp.send(phone) });
+    }),
+  );
+
+  router.post(
+    '/otp/verify',
+    otpVerifyLimiter,
+    handle((req, res) => {
+      const { phone, code, challengeId } = validateOtpVerify(req.body);
+      res.json({ data: otp.verify(challengeId, phone, code) });
+    }),
+  );
+
+  // Customer turns offers on or off from their order page (the token is the credential).
+  router.post(
+    '/orders/:trackingToken/marketing',
+    trackLimiter,
+    handle((req, res) => {
+      const granted = parseBoolean(req.body?.marketingConsent);
+      if (granted === null) throw badRequest('marketingConsent must be true or false.');
+      res.json({ data: orders.setMarketingConsentByToken(req.params.trackingToken, granted) });
+    }),
+  );
+
+  // Customer copy of the receipt. The signed tracking token is the credential,
+  // exactly as for the tracking page, so a plain link can download it.
+  router.get(
+    '/orders/:trackingToken/receipt',
+    trackLimiter,
+    handle(async (req, res) => {
+      await sendReceipt(res, config, orders.receiptByTrackingToken(req.params.trackingToken), 'customer');
     }),
   );
 
@@ -133,12 +255,21 @@ function createApiRouter({ config, services, auth }) {
     }),
   );
 
+  // Shop copy: full phone, delivery note and status history.
+  router.get(
+    '/staff/orders/:id/receipt',
+    staffOnly,
+    handle(async (req, res) => {
+      await sendReceipt(res, config, orders.receiptById(idParam(req)), 'shop');
+    }),
+  );
+
   router.patch(
     '/staff/orders/:id/status',
     staffOnly,
-    handle((req, res) => {
+    handle(async (req, res) => {
       const change = validateStatusChange(req.body);
-      const order = orders.changeStatus(idParam(req), change, req.staff);
+      const order = await orders.changeStatus(idParam(req), change, req.staff);
       res.json({ data: order });
     }),
   );
@@ -215,6 +346,59 @@ function createApiRouter({ config, services, auth }) {
           pageSize,
         }),
       });
+    }),
+  );
+
+  // Retry a refund that failed (for example the bank rejected it).
+  router.post(
+    '/admin/orders/:id/refund',
+    adminOnly,
+    handle(async (req, res) => {
+      const id = idParam(req);
+      const order = orders.getStaff(id);
+      if (order.paymentStatus !== 'refund_failed') {
+        throw new AppError(409, 'REFUND_NOT_NEEDED', 'Only a failed refund can be retried.');
+      }
+      await payments.refund(id, order.statusReason || 'Order cancelled');
+      res.json({ data: orders.getStaff(id) });
+    }),
+  );
+
+  // ---------- Admin: customers and advertising audiences ----------
+  router.get(
+    '/admin/customers',
+    adminOnly,
+    handle((req, res) => {
+      const filters = customers.validateFilters(req.query);
+      const page = parseId(req.query.page) || 1;
+      const pageSize = Math.min(parseId(req.query.pageSize) || 25, 100);
+      res.set('Cache-Control', 'no-store');
+      res.json({ data: customers.list(filters, { page, pageSize }) });
+    }),
+  );
+
+  router.get(
+    '/admin/customers/export',
+    adminOnly,
+    handle((req, res) => {
+      const format = queryString(req, 'format') || 'full';
+      const { csv } = customers.exportCsv(customers.validateFilters(req.query), format);
+      const day = new Date(Date.now() + 330 * 60000).toISOString().slice(0, 10);
+      res.set({
+        'Content-Type': 'text/csv; charset=utf-8',
+        'Content-Disposition': `attachment; filename="chickit-customers-${format}-${day}.csv"`,
+        'Cache-Control': 'no-store',
+      });
+      // Excel needs a byte-order mark to read UTF-8; ad platforms do not want one.
+      res.send(format === 'full' ? String.fromCharCode(0xfeff) + csv : csv);
+    }),
+  );
+
+  router.post(
+    '/admin/customers/:id/withdraw-consent',
+    adminOnly,
+    handle((req, res) => {
+      res.json({ data: customers.withdrawConsent(idParam(req)) });
     }),
   );
 

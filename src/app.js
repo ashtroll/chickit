@@ -11,6 +11,10 @@ const { createLogger } = require('./lib/logger');
 const { createSessionService } = require('./services/sessions');
 const { createProductService } = require('./services/products');
 const { createOrderService } = require('./services/orders');
+const { createCustomerService } = require('./services/customers');
+const { createOtpService } = require('./services/otp');
+const { createSmsSender } = require('./services/sms');
+const { createPaymentService } = require('./services/payments');
 const { createAuth } = require('./middleware/auth');
 const { securityHeaders, corsAndOriginGuard } = require('./middleware/security');
 const { requestLogger, apiNotFound, errorHandler } = require('./middleware/errors');
@@ -18,15 +22,20 @@ const { createApiRouter } = require('./routes');
 
 const PUBLIC_DIR = path.join(__dirname, '..', 'public');
 
-async function createApp(config, { logger = createLogger(config.logLevel) } = {}) {
+async function createApp(config, { logger = createLogger(config.logLevel), fetchImpl = fetch } = {}) {
   const { db, uploadsDir } = openDatabase(config.dataDir, logger);
   if (config.seedDemoProducts) await seedProducts(db, uploadsDir, logger);
 
+  const customers = createCustomerService(db, logger);
+  const payments = createPaymentService(db, config, logger, { fetchImpl });
   const services = {
     uploadsDir,
     sessions: createSessionService(db, config),
     products: createProductService(db, uploadsDir, logger),
-    orders: createOrderService(db, config, logger),
+    customers,
+    payments,
+    orders: createOrderService(db, config, logger, customers, payments),
+    otp: createOtpService(db, config, createSmsSender(config, logger), logger),
   };
   const auth = createAuth(services.sessions);
 
@@ -45,6 +54,33 @@ async function createApp(config, { logger = createLogger(config.logLevel) } = {}
       res.status(503).json({ status: 'unavailable' });
     }
   });
+
+  // Razorpay webhook: needs the raw body for the signature, and is called
+  // server-to-server (no Origin header), so it sits before the API guards.
+  app.post(
+    '/api/payments/razorpay/webhook',
+    express.raw({ type: 'application/json', limit: '100kb' }),
+    (req, res, next) => {
+      const body = Buffer.isBuffer(req.body) ? req.body : Buffer.alloc(0);
+      payments
+        .handleWebhook(body, req.get('x-razorpay-signature'))
+        .then((result) => {
+          logger.info('razorpay webhook', { result });
+          res.json({ data: { result } });
+        })
+        .catch(next);
+    },
+  );
+
+  // Cancel online orders that were never paid.
+  const expiryTimer = setInterval(() => {
+    try {
+      payments.expireUnpaid();
+    } catch (err) {
+      logger.error('payment expiry failed', { message: err.message });
+    }
+  }, 60_000);
+  expiryTimer.unref();
 
   app.use(
     '/api',
@@ -81,7 +117,7 @@ async function createApp(config, { logger = createLogger(config.logLevel) } = {}
 
   app.use(errorHandler(logger));
 
-  return { app, db, logger, services };
+  return { app, db, logger, services, stop: () => clearInterval(expiryTimer) };
 }
 
 module.exports = { createApp };

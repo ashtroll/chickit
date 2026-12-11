@@ -93,7 +93,7 @@ test('11. image uploads are validated by extension, MIME type and real content',
 });
 
 test('uploads directory never serves files outside it', async () => {
-  for (const url of ['/uploads/../data/freshcut.db', '/uploads/%2e%2e%2ffreshcut.db', '/uploads/', '/uploads/.hidden']) {
+  for (const url of ['/uploads/../data/chickit.db', '/uploads/%2e%2e%2fchickit.db', '/uploads/', '/uploads/.hidden']) {
     const res = await fetch(t.base + url);
     assert.ok([400, 403, 404].includes(res.status), `${url} -> ${res.status}`);
   }

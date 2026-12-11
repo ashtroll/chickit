@@ -1,6 +1,6 @@
 // Butcher panel (#butcher): live incoming orders with sound alerts, the order
 // workflow, and today's stock toggles.
-import { el, $, formatINR, formatKg, formatDateTime, timeAgo, createPoller, toast, confirmDialog, withBusy, PAYMENT_LABELS } from './lib.js';
+import { el, $, formatINR, formatKg, formatDateTime, timeAgo, createPoller, toast, confirmDialog, withBusy, paymentSummary } from './lib.js';
 import {
   getToken,
   staffApi,
@@ -11,13 +11,14 @@ import {
   statusBadge,
   setConnectionBanner,
   preserveFocus,
+  receiptButton,
   STATUS_LABEL,
 } from './staff-common.js';
 
 const ROLE = 'butcher';
-const LAST_SEEN_KEY = 'freshcut.butcher.lastSeenOrderId';
-const SOUND_KEY = 'freshcut.butcher.sound';
-const PANEL_TITLE = 'Butcher panel | FreshCut';
+const LAST_SEEN_KEY = 'chickit.butcher.lastSeenOrderId';
+const SOUND_KEY = 'chickit.butcher.sound';
+const PANEL_TITLE = 'Butcher panel | Chickit';
 
 /** Next step for each open status. Cancel is offered separately. */
 const NEXT_ACTION = {
@@ -122,15 +123,17 @@ function soundButton() {
 /**
  * The highest order id already announced is stored on the device, so a page
  * refresh or a network blip never re-announces old orders.
+ * latestSeq is the board position of the newest order to reach the shop
+ * (online orders get one only once paid).
  */
-function detectNewOrders(latestOrderId) {
+function detectNewOrders(latestSeq) {
   const stored = Number(localStorage.getItem(LAST_SEEN_KEY));
-  if (!Number.isInteger(stored) || stored <= 0 || stored > latestOrderId) {
-    localStorage.setItem(LAST_SEEN_KEY, String(latestOrderId)); // first run: baseline, no alert
+  if (!Number.isInteger(stored) || stored <= 0 || stored > latestSeq) {
+    localStorage.setItem(LAST_SEEN_KEY, String(latestSeq)); // first run: baseline, no alert
     return;
   }
-  const arrived = orders.filter((o) => o.id > stored && isPlaced(o));
-  localStorage.setItem(LAST_SEEN_KEY, String(latestOrderId));
+  const arrived = orders.filter((o) => o.boardSeq > stored && isPlaced(o));
+  localStorage.setItem(LAST_SEEN_KEY, String(latestSeq));
   if (!arrived.length) return;
   arrived.forEach((o) => freshIds.add(o.id));
   beep();
@@ -140,7 +143,7 @@ function detectNewOrders(latestOrderId) {
 }
 
 function updateTitle(waiting) {
-  document.title = waiting ? `(${waiting}) New order${waiting > 1 ? 's' : ''} | FreshCut` : PANEL_TITLE;
+  document.title = waiting ? `(${waiting}) New order${waiting > 1 ? 's' : ''} | Chickit` : PANEL_TITLE;
 }
 
 // ---------------- Orders ----------------
@@ -210,6 +213,7 @@ function orderCard(order) {
   } else if (next) {
     actions.push(el('button', { type: 'button', class: 'btn btn--ghost btn--sm', dataset: { focusKey: `can-${order.id}` }, text: 'Cancel order', onclick: () => reasonDialog(order, 'cancelled') }));
   }
+  actions.push(receiptButton(ROLE, order, { onExpired, className: 'btn btn--ghost btn--sm' }));
   const phoneHref = `tel:+91${order.phone}`;
   return el(
     'article',
@@ -246,11 +250,11 @@ function orderCard(order) {
         'tfoot',
         {},
         order.deliveryFee ? el('tr', {}, el('td', { colspan: 3 }, 'Delivery'), el('td', {}, formatINR(order.deliveryFee))) : null,
-        el('tr', { class: 'grand' }, el('td', { colspan: 3 }, `Total (${PAYMENT_LABELS[order.paymentMethod]})`), el('td', {}, formatINR(order.total))),
+        el('tr', { class: 'grand' }, el('td', { colspan: 3 }, `Total (${paymentSummary(order)})`), el('td', {}, formatINR(order.total))),
       ),
     ),
     order.statusReason ? el('p', { class: 'notice notice--warn' }, `Reason: ${order.statusReason}`) : null,
-    actions.length ? el('div', { class: 'order-card__actions' }, actions) : null,
+    el('div', { class: 'order-card__actions' }, actions),
   );
 }
 
@@ -401,7 +405,7 @@ export async function startButcher(message = '') {
     async () => {
       const data = await call('/api/staff/orders');
       orders = data.orders;
-      detectNewOrders(data.latestOrderId);
+      detectNewOrders(data.latestSeq);
       const waiting = orders.filter(isPlaced).length;
       updateTitle(waiting);
       renderOrders();

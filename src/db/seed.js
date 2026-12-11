@@ -1,6 +1,6 @@
 'use strict';
 /**
- * Seeds the starting catalogue (the seven FreshCut products) on first run.
+ * Seeds the starting catalogue (the seven Chickit products) on first run.
  * Runs once per database: the 'catalogue_seeded' flag stops deleted products
  * from coming back. Prices are starting points for the admin to adjust.
  * Seed photos are placeholders: replace them with real photos from the shop.

@@ -17,13 +17,13 @@ async function main() {
     process.exit(1);
   }
   const logger = createLogger(config.logLevel);
-  const { app, db } = await createApp(config, { logger });
+  const { app, db, stop } = await createApp(config, { logger });
 
   if (config.isProduction && config.trustProxy === 0) {
     logger.warn('TRUST_PROXY is 0: behind Render or Nginx set TRUST_PROXY=1, or every visitor shares one rate-limit bucket');
   }
   const server = app.listen(config.port, () => {
-    logger.info('FreshCut listening', { port: server.address().port, env: config.nodeEnv, dataDir: config.dataDir });
+    logger.info('Chickit listening', { port: server.address().port, env: config.nodeEnv, dataDir: config.dataDir });
   });
   server.keepAliveTimeout = 65_000;
   server.headersTimeout = 66_000;
@@ -39,6 +39,7 @@ async function main() {
       process.exit(1);
     }, 10_000);
     force.unref();
+    stop();
     server.close(() => {
       try {
         db.close();

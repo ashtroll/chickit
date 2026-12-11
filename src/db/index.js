@@ -11,7 +11,7 @@ const { runMigrations } = require('./migrations');
 function ensureDataDirs(dataDir) {
   const uploadsDir = path.join(dataDir, 'uploads');
   fs.mkdirSync(uploadsDir, { recursive: true, mode: 0o750 });
-  return { uploadsDir, dbFile: path.join(dataDir, 'freshcut.db') };
+  return { uploadsDir, dbFile: path.join(dataDir, 'chickit.db') };
 }
 
 function openDatabase(dataDir, logger) {

@@ -6,17 +6,28 @@
 const helmet = require('helmet');
 const { forbidden } = require('../lib/errors');
 
+const RAZORPAY = {
+  script: ['https://checkout.razorpay.com'],
+  frame: ['https://api.razorpay.com', 'https://checkout.razorpay.com'],
+  connect: ['https://api.razorpay.com', 'https://lumberjack.razorpay.com'],
+  img: ['https://*.razorpay.com'],
+};
+
 function securityHeaders(config) {
   return helmet({
     contentSecurityPolicy: {
       useDefaults: true,
       directives: {
         'default-src': ["'self'"],
-        'script-src': ["'self'"],
+        // Razorpay Checkout loads its script from checkout.razorpay.com and
+        // runs the payment form in an iframe served by api.razorpay.com.
+        'script-src': ["'self'", ...RAZORPAY.script],
         'style-src': ["'self'"],
-        'img-src': ["'self'", 'data:', 'blob:'],
+        'style-src-attr': ["'unsafe-inline'"], // checkout.js positions its overlay with inline styles
+        'img-src': ["'self'", 'data:', 'blob:', ...RAZORPAY.img],
         'font-src': ["'self'"],
-        'connect-src': ["'self'"],
+        'connect-src': ["'self'", ...RAZORPAY.connect],
+        'frame-src': RAZORPAY.frame,
         'object-src': ["'none'"],
         'frame-ancestors': ["'none'"],
         'form-action': ["'self'"],
@@ -26,7 +37,9 @@ function securityHeaders(config) {
       },
     },
     strictTransportSecurity: config.isProduction ? { maxAge: 15552000, includeSubDomains: false } : false,
-    referrerPolicy: { policy: 'no-referrer' },
+    // Razorpay checks the referring site against the website registered with it;
+    // only the origin is sent cross-site, never paths (tracking tokens are in the hash anyway).
+    referrerPolicy: { policy: 'strict-origin-when-cross-origin' },
     crossOriginEmbedderPolicy: false,
   });
 }

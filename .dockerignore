@@ -1,0 +1,15 @@
+node_modules
+data
+backups
+test
+.git
+.env
+.env.*
+*.db
+*.db-wal
+*.db-shm
+*.log
+coverage
+test-results
+Dockerfile
+docker-compose.yml

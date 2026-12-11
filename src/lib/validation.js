@@ -7,7 +7,7 @@
 const { badRequest } = require('./errors');
 const { isStatus, REQUIRES_REASON } = require('./orderStatus');
 
-const PAYMENT_METHODS = Object.freeze(['cod', 'upi_on_delivery']);
+const PAYMENT_METHODS = Object.freeze(['online', 'cod', 'upi_on_delivery']);
 const MAX_ITEMS_PER_ORDER = 20;
 const MAX_HALF_KG_UNITS = 40; // 20 kg of any one product per order
 const MAX_PRICE_RUPEES = 100000;
@@ -94,7 +94,7 @@ function finish(errors, value) {
 }
 
 /** Validates a customer checkout request. Prices are never read from the client. */
-function validateOrderInput(body) {
+function validateOrderInput(body, { paymentMethods = PAYMENT_METHODS } = {}) {
   assertObject(body);
   const errors = {};
   const customerName = requireText(errors, 'customerName', body.customerName, { min: 2, max: 80, label: 'Name' });
@@ -122,7 +122,7 @@ function validateOrderInput(body) {
   }
 
   const paymentMethod = body.paymentMethod;
-  if (!PAYMENT_METHODS.includes(paymentMethod)) errors.paymentMethod = 'Choose cash or UPI on delivery.';
+  if (!paymentMethods.includes(paymentMethod)) errors.paymentMethod = 'Choose a payment method.';
 
   const items = [];
   if (!Array.isArray(body.items) || body.items.length === 0) {
@@ -148,7 +148,34 @@ function validateOrderInput(body) {
     });
   }
 
-  return finish(errors, { customerName, phone, address, landmark, pincode, notes, paymentMethod, items });
+  if (body.marketingConsent !== undefined && typeof body.marketingConsent !== 'boolean') {
+    errors.marketingConsent = 'marketingConsent must be true or false.';
+  }
+  // Opt-in only: anything but an explicit true means no consent.
+  const marketingConsent = body.marketingConsent === true;
+
+  return finish(errors, { customerName, phone, address, landmark, pincode, notes, paymentMethod, items, marketingConsent });
+}
+
+/** POST /api/otp/send body. */
+function validateOtpSend(body) {
+  assertObject(body);
+  const phone = normalizeIndianMobile(body.phone);
+  if (!phone) throw badRequest('Enter a valid 10-digit Indian mobile number.', { phone: 'Enter a valid 10-digit Indian mobile number.' });
+  return { phone };
+}
+
+/** POST /api/otp/verify body. */
+function validateOtpVerify(body) {
+  assertObject(body);
+  const errors = {};
+  const phone = normalizeIndianMobile(body.phone);
+  if (!phone) errors.phone = 'Enter a valid 10-digit Indian mobile number.';
+  const code = typeof body.code === 'string' ? body.code.replace(/\s/g, '') : '';
+  if (!/^\d{6}$/.test(code)) errors.otp = 'Enter the 6-digit code.';
+  const challengeId = typeof body.challengeId === 'string' && /^[A-Za-z0-9_-]{10,40}$/.test(body.challengeId) ? body.challengeId : null;
+  if (!challengeId) errors.otp = errors.otp || 'Request a code first.';
+  return finish(errors, { phone, code, challengeId });
 }
 
 /** Idempotency keys are client-generated UUIDs (one per checkout attempt). */
@@ -226,6 +253,8 @@ module.exports = {
   parseId,
   parseBoolean,
   validateOrderInput,
+  validateOtpSend,
+  validateOtpVerify,
   validateIdempotencyKey,
   validateProductInput,
   validateStatusChange,

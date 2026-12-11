@@ -2,7 +2,7 @@
   "name": "chickit",
   "version": "1.0.0",
   "private": true,
-  "description": "FreshCut: fresh chicken ordering for a local butcher (storefront, butcher panel, admin panel).",
+  "description": "Chickit: fresh chicken ordering for a local butcher (storefront, butcher panel, admin panel).",
   "license": "UNLICENSED",
   "main": "src/server.js",
   "engines": {
@@ -21,6 +21,7 @@
     "express-rate-limit": "^8.7.5",
     "helmet": "^9.0.0",
     "multer": "^2.5.0",
+    "pdfkit": "^0.21.0",
     "sharp": "^0.35.6"
   }
 }

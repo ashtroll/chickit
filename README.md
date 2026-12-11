@@ -1,8 +1,8 @@
 # Chickit
 
 Fresh chicken ordering for a local butcher in India. Customers order from their phone
-without an account and pay cash or UPI to the rider at the door. The butcher sees
-orders arrive live (with a beep), works through cutting and delivery, and switches
+without an account and pay online (UPI, card or netbanking through Razorpay). Paid orders
+reach the butcher, who sees them arrive live (with a beep), works through cutting and delivery, and switches
 products on or off for the day. The owner manages the catalogue and sees sales.
 
 | Interface | URL | Who |
@@ -33,7 +33,7 @@ Also: [Backup and restore](#backup-and-restore) and [Operating the shop day to d
 
 ```
  Customer phone ──┐
- Butcher phone ───┼──HTTPS──► Nginx / Render proxy ──► Node.js (Express) ──► SQLite (WAL)  DATA_DIR/freshcut.db
+ Butcher phone ───┼──HTTPS──► Nginx / Render proxy ──► Node.js (Express) ──► SQLite (WAL)  DATA_DIR/chickit.db
  Owner laptop ────┘                                       │                   Photos        DATA_DIR/uploads/*.webp
                                                           └─ serves /public (HTML, CSS, ES modules, fonts)
 ```
@@ -99,11 +99,15 @@ Chickit/
 ├── .env.example                        every setting, documented
 ├── .gitignore                          keeps .env, data/, backups out of git
 ├── .node-version                       22 (used by Render and nvm-style tools)
+├── .npmrc                              ignore-scripts (no C++ build tools needed anywhere)
+├── Dockerfile / .dockerignore          production container image
+├── docker-compose.yml                  app + optional Litestream off-site replication
 ├── render.yaml                         Render Blueprint (web service + disk)
 ├── ecosystem.config.js                 PM2 config for a VPS
 ├── deploy/
-│   ├── nginx-freshcut.conf             Nginx site (Certbot adds HTTPS)
-│   └── freshcut-proxy.conf             shared proxy headers snippet
+│   ├── nginx-chickit.conf             Nginx site (Certbot adds HTTPS)
+│   ├── chickit-proxy.conf             shared proxy headers snippet
+│   └── litestream.yml                 continuous backup to S3-compatible storage
 ├── scripts/
 │   ├── init-db.js                      create DATA_DIR, migrate, seed, integrity check
 │   └── backup.js                       consistent online backup of DB and photos
@@ -168,7 +172,7 @@ staff_sessions   (token hashes, role, expiry)       app_meta (key/value)   schem
 | Table | Key columns | Notes |
 |---|---|---|
 | `products` | `name` (unique, case-insensitive), `category`, `description`, `price_per_kg_paise`, `image_filename`, `is_available`, `sort_order`, `availability_updated_at/_by`, timestamps | Availability is the daily on/off flag. |
-| `orders` | `order_number` (unique, `FC-` + 6 chars), `tracking_salt`, `idempotency_key` (unique), `request_fingerprint`, customer name/phone (10 digits)/address/landmark/pincode/notes, `payment_method` (`cod` or `upi_on_delivery`), `status` (CHECK whitelist), `status_reason`, `subtotal_paise`, `delivery_fee_paise`, `total_paise`, `created_at`, `updated_at`, `delivered_at`, `closed_at` | Indexed on `(status, created_at)`, `created_at`, `delivered_at`, `phone`. |
+| `orders` | `order_number` (unique, `FC-` + 6 chars), `tracking_salt`, `idempotency_key` (unique), `request_fingerprint`, customer name/phone (10 digits)/address/landmark/pincode/notes, `payment_method` (`online`, `cod` or `upi_on_delivery`), `payment_status` (`not_required`, `pending`, `paid`, `expired`, `refund_pending`, `refunded`, `refund_failed`), `board_seq` (order in which orders reached the shop), `status` (CHECK whitelist), `status_reason`, `subtotal_paise`, `delivery_fee_paise`, `total_paise`, `created_at`, `updated_at`, `delivered_at`, `closed_at` | Indexed on `(status, created_at)`, `created_at`, `delivered_at`, `phone`. |
 | `order_items` | `order_id` (cascade), `product_id` (SET NULL), `product_name`, `category`, `price_per_kg_paise`, `quantity_half_kg` (1 to 40), `line_total_paise` | Purchase-time snapshot. |
 | `order_status_history` | `from_status`, `to_status`, `reason`, `actor_role` (customer, butcher or admin), `session_id`, `created_at` | Full audit trail; drives the customer timeline. |
 | `staff_sessions` | `token_hash` (SHA-256, unique), `role`, `created_at`, `expires_at`, `last_seen_at` | Expired rows are purged on login. |
@@ -206,25 +210,37 @@ time. Responses are JSON: success is `{ "data": ... }` and failure is
 | `GET /health` | public | `{"status":"ok"}` once the DB answers |
 | `GET /api/config` | public | business name, delivery fee, shop phone |
 | `GET /api/products` | public | catalogue including sold-out items |
-| `POST /api/orders` | public, rate-limited, needs `Idempotency-Key` header | place an order; returns the order and `trackingToken` (201 new, 200 replay) |
+| `POST /api/otp/send` | public, rate-limited per IP and per phone | `{phone}` sends a 6-digit code by SMS; returns `{challengeId, expiresAt, resendAfter}` |
+| `POST /api/otp/verify` | public, rate-limited | `{phone, challengeId, code}` returns `{verificationToken, expiresAt}` (valid 30 min) |
+| `POST /api/orders` | public, rate-limited, needs `Idempotency-Key` header | place an order; body may include `marketingConsent` (true = opt in) and must include `phoneVerificationToken` when `OTP_REQUIRED`; returns the order and `trackingToken` (201 new, 200 replay) |
 | `GET /api/orders/:trackingToken` | holder of the token | customer view of the order |
+| `GET /api/orders/:trackingToken/receipt` | holder of the token | customer copy of the receipt (PDF download, phone masked) |
+| `POST /api/orders/:trackingToken/marketing` | holder of the token | `{marketingConsent}`: the customer turns offers on or off |
 | `POST /api/login` | public, rate-limited | `{role:"butcher"|"admin", password}` returns `{token, role, expiresAt}` |
 | `POST /api/logout` | staff | revoke the current token |
 | `GET /api/session` | staff | current role and expiry |
-| `GET /api/staff/orders` | butcher, admin | board: open orders plus orders closed in the last 18 h, and `latestOrderId` |
+| `POST /api/orders/:trackingToken/pay` | public (token is the credential), rate-limited | Razorpay Checkout options for an unpaid online order (creates the Razorpay order once) |
+| `POST /api/orders/:trackingToken/payment/confirm` | public, rate-limited | `{razorpay_order_id, razorpay_payment_id, razorpay_signature}` from Checkout; signature checked with the key secret |
+| `POST /api/payments/razorpay/webhook` | Razorpay only (`X-Razorpay-Signature`) | payment.captured, order.paid, payment.failed, refund.processed, refund.failed |
+| `GET /api/staff/orders` | butcher, admin | board: paid (or pay-on-delivery) open orders plus orders closed in the last 18 h, and `latestSeq` |
+| `POST /api/admin/orders/:id/refund` | admin | retry a refund that failed |
 | `GET /api/staff/orders/:id` | butcher, admin | one order with history |
+| `GET /api/staff/orders/:id/receipt` | butcher, admin | shop copy of the receipt (PDF: full phone, note, status history) |
 | `PATCH /api/staff/orders/:id/status` | butcher, admin | `{status, reason?, expectedStatus?}` |
 | `PATCH /api/staff/products/:id/availability` | butcher, admin | `{isAvailable}` |
 | `POST /api/products` | admin | multipart: name, category, pricePerKg, description, isAvailable, image |
 | `PUT /api/products/:id` | admin | multipart, partial update; `removeImage=true` to clear the photo |
 | `DELETE /api/products/:id` | admin | delete; photo removed only if no other product uses it |
 | `GET /api/admin/dashboard` | admin | metrics (section 1 explains the revenue rules) |
+| `GET /api/admin/customers` | admin | customers with orders, spend and products bought; filters `q`, `consent` (yes/no), `product`, `minOrders`, `activeDays`, `inactiveDays`, `page`, `pageSize` |
+| `GET /api/admin/customers/export` | admin | CSV, `format` = `meta`, `google` or `full`; same filters; **only customers who opted in** |
+| `POST /api/admin/customers/:id/withdraw-consent` | admin | record that a customer asked to stop offers |
 | `GET /api/admin/orders` | admin | `q`, `status` (a status, `active` or `closed`), `from`/`to` (YYYY-MM-DD, IST), `page`, `pageSize` (≤100) |
 
 Common error codes: `VALIDATION_ERROR` (400, `details` maps field to message),
 `UNAUTHORIZED` (401), `INVALID_CREDENTIALS` (401), `FORBIDDEN` (403), `NOT_FOUND` (404),
 `PRODUCT_UNAVAILABLE`, `INVALID_TRANSITION`, `STATUS_CHANGED`, `IDEMPOTENCY_KEY_REUSED`,
-`DUPLICATE_NAME` (409), `PAYLOAD_TOO_LARGE` (413), `RATE_LIMITED` (429), `INTERNAL_ERROR` (500, no details).
+`DUPLICATE_NAME` (409), `PHONE_NOT_VERIFIED` (403), `OTP_INVALID`, `OTP_EXPIRED`, `OTP_LOCKED` (400), `OTP_COOLDOWN`, `OTP_LIMIT` (429), `SMS_FAILED` (502), `OTP_UNAVAILABLE` (503), `PAYLOAD_TOO_LARGE` (413), `RATE_LIMITED` (429), `INTERNAL_ERROR` (500, no details).
 
 ---
 
@@ -300,7 +316,7 @@ clipboard need HTTPS on non-localhost addresses in some browsers; everything els
 
 ## 6. Deploy on Render (with a persistent disk)
 
-Render's normal filesystem is wiped on every deploy. FreshCut must run with a
+Render's normal filesystem is wiped on every deploy. Chickit must run with a
 **persistent disk** mounted at `/var/data` and `DATA_DIR=/var/data`, or orders and photos
 will be lost. Disks are only available on paid instance types (Starter or above).
 
@@ -344,7 +360,7 @@ will be lost. Disks are only available on paid instance types (Starter or above)
    Leave `PORT` unset; Render provides it.
 
 4. **Deploy and verify.**
-   - The deploy log should end with `FreshCut listening` and `catalogue seeded` (first deploy only).
+   - The deploy log should end with `Chickit listening` and `catalogue seeded` (first deploy only).
    - Open `https://<your-service>.onrender.com/health`: it should show `{"status":"ok"}`.
    - Place a test order, accept it in `/#butcher`, check the tracking page updates.
    - Trigger **Manual Deploy**, then confirm the test order and any uploaded photo are still there. This proves the disk is mounted.
@@ -385,7 +401,7 @@ sudo apt -y install nginx git curl ufw
 ```
 
 ```bash
-sudo adduser --disabled-password --gecos "" freshcut
+sudo adduser --disabled-password --gecos "" chickit
 ```
 
 **2. Install Node.js 22 LTS** (NodeSource repository):
@@ -402,17 +418,17 @@ sudo apt -y install nodejs && node -v
 sudo npm install -g pm2
 ```
 
-**3. Data directory with tight permissions** (only the `freshcut` user can read the
+**3. Data directory with tight permissions** (only the `chickit` user can read the
 database and photos):
 
 ```bash
-sudo mkdir -p /var/lib/freshcut && sudo chown freshcut:freshcut /var/lib/freshcut && sudo chmod 750 /var/lib/freshcut
+sudo mkdir -p /var/lib/chickit && sudo chown chickit:chickit /var/lib/chickit && sudo chmod 750 /var/lib/chickit
 ```
 
-**4. Deploy the application** as the `freshcut` user:
+**4. Deploy the application** as the `chickit` user:
 
 ```bash
-sudo -iu freshcut
+sudo -iu chickit
 ```
 
 ```bash
@@ -423,7 +439,7 @@ git clone https://github.com/<you>/Chickit.git ~/app && cd ~/app && npm ci --omi
 cp .env.example .env && chmod 600 .env && nano .env
 ```
 
-In `.env` set: `NODE_ENV=production`, `DATA_DIR=/var/lib/freshcut`, `TRUST_PROXY=1`,
+In `.env` set: `NODE_ENV=production`, `DATA_DIR=/var/lib/chickit`, `TRUST_PROXY=1`,
 `PORT=3000`, both passwords, `SESSION_SECRET` and `SHOP_PHONE`. Then:
 
 ```bash
@@ -436,30 +452,30 @@ npm run init-db
 pm2 start ecosystem.config.js && pm2 save
 ```
 
-Exit back to your sudo user (`exit`), then register PM2 with systemd for the `freshcut` user:
+Exit back to your sudo user (`exit`), then register PM2 with systemd for the `chickit` user:
 
 ```bash
-sudo env PATH=$PATH:/usr/bin pm2 startup systemd -u freshcut --hp /home/freshcut
+sudo env PATH=$PATH:/usr/bin pm2 startup systemd -u chickit --hp /home/chickit
 ```
 
-Check with `sudo -iu freshcut pm2 status` and `sudo -iu freshcut pm2 logs freshcut`.
+Check with `sudo -iu chickit pm2 status` and `sudo -iu chickit pm2 logs chickit`.
 
 **6. Nginx reverse proxy**
 
 ```bash
-sudo cp /home/freshcut/app/deploy/freshcut-proxy.conf /etc/nginx/snippets/freshcut-proxy.conf
+sudo cp /home/chickit/app/deploy/chickit-proxy.conf /etc/nginx/snippets/chickit-proxy.conf
 ```
 
 ```bash
-sudo cp /home/freshcut/app/deploy/nginx-freshcut.conf /etc/nginx/sites-available/freshcut
+sudo cp /home/chickit/app/deploy/nginx-chickit.conf /etc/nginx/sites-available/chickit
 ```
 
 ```bash
-sudo sed -i 's/shop.example.in/YOUR-DOMAIN/' /etc/nginx/sites-available/freshcut
+sudo sed -i 's/shop.example.in/YOUR-DOMAIN/' /etc/nginx/sites-available/chickit
 ```
 
 ```bash
-sudo ln -s /etc/nginx/sites-available/freshcut /etc/nginx/sites-enabled/ && sudo rm -f /etc/nginx/sites-enabled/default
+sudo ln -s /etc/nginx/sites-available/chickit /etc/nginx/sites-enabled/ && sudo rm -f /etc/nginx/sites-enabled/default
 ```
 
 ```bash
@@ -488,26 +504,26 @@ Certbot installs a timer that renews automatically; test it with
 **9. Updating to a new version**
 
 ```bash
-sudo -iu freshcut bash -c 'cd ~/app && npm run backup && git pull && npm ci --omit=dev && pm2 reload freshcut'
+sudo -iu chickit bash -c 'cd ~/app && npm run backup && git pull && npm ci --omit=dev && pm2 reload chickit'
 ```
 
 **10. Automatic nightly backups** (02:30 IST if the server clock is IST; run
 `timedatectl` to check). Keeps 14 copies:
 
 ```bash
-sudo -iu freshcut crontab -e
+sudo -iu chickit crontab -e
 ```
 
 Add this line:
 
 ```
-30 2 * * * cd /home/freshcut/app && /usr/bin/node --env-file=.env scripts/backup.js /var/lib/freshcut-backups >> /home/freshcut/backup.log 2>&1
+30 2 * * * cd /home/chickit/app && /usr/bin/node --env-file=.env scripts/backup.js /var/lib/chickit-backups >> /home/chickit/backup.log 2>&1
 ```
 
 Then create the folder:
 
 ```bash
-sudo mkdir -p /var/lib/freshcut-backups && sudo chown freshcut:freshcut /var/lib/freshcut-backups && sudo chmod 750 /var/lib/freshcut-backups
+sudo mkdir -p /var/lib/chickit-backups && sudo chown chickit:chickit /var/lib/chickit-backups && sudo chmod 750 /var/lib/chickit-backups
 ```
 
 Copy backups off the server regularly (e.g. `rsync` to another machine or an encrypted
@@ -518,22 +534,22 @@ cloud bucket). A backup on the same disk does not protect against losing the ser
 ## Backup and restore
 
 `npm run backup [target-folder]` uses SQLite's online backup API, so it is safe while
-the shop is taking orders. It writes `freshcut-<timestamp>/freshcut.db` plus
+the shop is taking orders. It writes `chickit-<timestamp>/chickit.db` plus
 `uploads/`, verifies the copy with `PRAGMA integrity_check`, and keeps the newest 14
-(`BACKUP_KEEP` changes this). Do **not** copy `freshcut.db` with `cp` while the server is
+(`BACKUP_KEEP` changes this). Do **not** copy `chickit.db` with `cp` while the server is
 running: recent writes may still be in the `-wal` file.
 
 **Restore**
 
-1. Stop the app: `pm2 stop freshcut`, or on Render suspend the service and use the Shell.
+1. Stop the app: `pm2 stop chickit`, or on Render suspend the service and use the Shell.
 2. Move the current data aside rather than deleting it:
-   `mv $DATA_DIR/freshcut.db $DATA_DIR/freshcut.db.broken`, and do the same for
-   `freshcut.db-wal` and `freshcut.db-shm` if present.
-3. Copy the backup in: `cp <backup>/freshcut.db $DATA_DIR/` and
+   `mv $DATA_DIR/chickit.db $DATA_DIR/chickit.db.broken`, and do the same for
+   `chickit.db-wal` and `chickit.db-shm` if present.
+3. Copy the backup in: `cp <backup>/chickit.db $DATA_DIR/` and
    `cp -r <backup>/uploads/. $DATA_DIR/uploads/`.
-4. Fix ownership on a VPS: `sudo chown -R freshcut:freshcut /var/lib/freshcut`.
+4. Fix ownership on a VPS: `sudo chown -R chickit:chickit /var/lib/chickit`.
 5. Check it: `npm run init-db` should print `"integrity":"ok"` with the expected counts.
-6. Start the app (`pm2 start freshcut`) and open `/#admin` to confirm recent orders.
+6. Start the app (`pm2 start chickit`) and open `/#admin` to confirm recent orders.
 
 Keep the same `SESSION_SECRET` when restoring, or customers' old tracking links stop working.
 
@@ -547,8 +563,8 @@ Keep the same `SESSION_SECRET` when restoring, or customers' old tracking links 
   the panel catches up within seconds of being visible again, and will not re-alert for
   orders it has already announced.
 - **Each order:** Accept, Start preparing, Mark ready, Hand to rider, Mark delivered.
-  Collect cash or UPI at the door. Reject (before accepting) or Cancel (after) always asks
-  for a reason, which the customer sees.
+  Orders are already paid online. Reject (before accepting) or Cancel (after) always asks
+  for a reason, which the customer sees, and refunds the customer in full automatically.
 - **Owner:** `/#admin` shows today's orders and revenue, the full searchable order
   history, and product and price management. Changing a price never changes past orders.
 
@@ -654,6 +670,230 @@ secrets; the request log contained no tracking tokens, names or phone numbers.
 
 ---
 
+## Production: hosting, storage, backups and receipts
+
+### Do you need Docker or Kubernetes?
+
+**Kubernetes: no.** It is built for fleets of services that need many copies running across
+many machines. One shop's ordering site handles a few hundred orders a day on a single
+small server with a lot of room to spare. Kubernetes would add cost (a managed cluster
+starts at roughly $70 a month before any servers) and a lot of operational work. It would
+also force the database onto networked storage, which is the one thing SQLite must not
+use.
+
+**Docker: optional, and useful on a VPS.** It packs the app and its exact Node version into
+one image, so the server only needs Docker installed, and upgrades are just
+`docker compose up -d --build`. On Render you don't need it: Render builds the Node app
+directly.
+
+### Where the data lives in production
+
+Everything the shop owns is in one folder, `DATA_DIR`:
+
+| What | File | Notes |
+|---|---|---|
+| Orders, items, status history, products, staff sessions | `DATA_DIR/chickit.db` (+ `-wal`, `-shm`) | SQLite in WAL mode |
+| Product photos | `DATA_DIR/uploads/` | re-encoded WebP, random names |
+| Receipts | none | generated from the database on each download |
+
+That folder must be on a **persistent disk**: storage that survives restarts and
+redeploys. Where that disk is depends on how you host:
+
+| Hosting option | DATA_DIR | Persistent storage | Rough cost | Pick it when |
+|---|---|---|---|---|
+| **Render** web service + disk (section 6) | `/var/data` | Render persistent disk (daily snapshots by Render) | about $7 instance + $0.25/GB disk per month | you want no server to look after |
+| **VPS + Docker Compose** (this section) | `/data` in the container | Docker named volume `chickit-data` on the VPS disk | $5-6 per month (Hetzner, DigitalOcean, Lightsail) | you want the lowest cost and full control |
+| **VPS + PM2** (section 7) | `/var/lib/chickit` | the VPS disk | $5-6 per month | same as above, without Docker |
+
+Do not use serverless or "ephemeral filesystem" hosts (Vercel, Netlify, the Render free
+tier, Heroku dynos) for this app: their disks are wiped and every order would be lost.
+
+**SQLite is the right database for this shop.** It handles thousands of writes a second
+when there is a single app instance. It needs no separate database server and is backed
+up by copying a file. Move to PostgreSQL only if you ever need **more than one app
+instance**, for example several shops at high volume. Everything is stored as integers
+(paise, half-kilograms, epoch ms), which makes that move a mechanical one.
+
+### Backups: the part that actually protects the business
+
+A persistent disk protects you against restarts, not against a dead server, a deleted
+volume or a bad mistake. Keep a copy **off the server**:
+
+1. **Continuous (recommended): Litestream.** Fill in the `LITESTREAM_*` values in `.env`
+   (Cloudflare R2 is free up to 10 GB; Backblaze B2 is similar), then run
+   `docker compose --profile backup up -d`. Every change is streamed to the bucket within
+   seconds, and you can restore to any point in the last 30 days (see
+   `deploy/litestream.yml`).
+2. **Nightly (any host): `npm run backup`.** This writes an integrity-checked copy of the
+   database plus photos. With Docker:
+   `docker compose exec app node scripts/backup.js /data/backups`. Copy the result off the
+   server (for example with `rclone`).
+
+Product photos are not streamed by Litestream; the nightly backup covers them, and the
+admin can re-upload them anyway. **Do a test restore once before launch.**
+
+### Deploy with Docker Compose on a VPS
+
+```bash
+# Ubuntu 24.04 VPS, as a sudo user, after pointing your domain's A record at it
+curl -fsSL https://get.docker.com | sudo sh
+git clone <your repo> ~/chickit && cd ~/chickit
+cp .env.example .env && nano .env      # NODE_ENV=production, passwords, secret, SHOP_*, LITESTREAM_*
+docker compose --profile backup up -d --build
+curl -s localhost:3000/health          # {"status":"ok"}
+```
+
+Then put HTTPS in front with Nginx, the firewall and Certbot exactly as in section 7, steps 6-8 (the
+container listens on `127.0.0.1:3000`, the same as PM2). Upgrade with
+`git pull && docker compose --profile backup up -d --build`; the volume keeps all data.
+
+### Order receipts
+
+Every order has a downloadable A4 PDF receipt:
+
+| Who | Where | Copy |
+|---|---|---|
+| Customer | **Download receipt (PDF)** on the tracking page | customer copy: phone masked, no internal notes |
+| Butcher | **Receipt** button on every order card (New, In progress, Done) | shop copy: full phone, delivery note, status history |
+| Admin | **Receipt** column in the Orders table | shop copy |
+
+The receipt shows the shop's name, address, phone, FSSAI number (and GSTIN if set),
+the order number and date (IST), the delivery details, the items with rate and amount,
+the delivery fee, the total, and the amount in words. Online orders show the payment status
+(paid, refund in progress, refunded) with the Razorpay payment and refund IDs. A rejected or
+cancelled order gets a banner with the reason: "full refund" if it was paid, otherwise
+"nothing to pay". Receipts are generated on each download, so
+they are always current and nothing is stored.
+
+It is labelled an **order receipt**, not a tax invoice. If the shop is GST-registered and
+needs tax invoices, ask your accountant which rates and fields apply before changing the
+wording.
+
+Known limitation: receipts use the built-in PDF font, which covers Latin text only. A name
+or address typed in another script (for example Devanagari) prints as `?` on the PDF, but
+shows correctly on every screen. Fix: embed a Noto font with the scripts your customers
+use.
+
+### Online payments (Razorpay)
+
+Customers pay when they place the order. Cash and UPI on delivery are switched off
+(`PAYMENT_METHODS=online`); add `cod` or `upi_on_delivery` back to that list any time.
+
+How an order flows:
+
+1. **Place order and pay** saves the order as *awaiting payment* and opens Razorpay
+   Checkout for the total the server calculated (the browser never sets the amount).
+2. The payment is confirmed by Razorpay's signed response in the browser **or** by the
+   webhook, whichever comes first. The webhook covers customers who close the tab right
+   after paying.
+3. Only then does the order appear on the butcher's board, with the usual beep.
+4. Closed Checkout without paying? The order page shows **Pay now**. Orders not paid within
+   `PAYMENT_TIMEOUT_MINUTES` (default 30) are cancelled; a payment that arrives after that is
+   refunded automatically.
+5. **Reject** or **Cancel** on a paid order refunds it in full through Razorpay. If the refund
+   fails (for example a low Razorpay balance) the admin Orders table shows **Retry refund**.
+
+Unpaid orders never count in the dashboard or the customer stats.
+
+**Setting up Razorpay**
+
+1. Sign up at razorpay.com and finish KYC (PAN, bank account, business details). Until it
+   is approved you can use **Test mode**.
+2. Dashboard > Account & Settings > **API Keys**: generate keys. Put them in
+   `RAZORPAY_KEY_ID` and `RAZORPAY_KEY_SECRET`.
+3. Dashboard > **Webhooks** > Add: URL `https://<your-domain>/api/payments/razorpay/webhook`,
+   a secret of your choice (put it in `RAZORPAY_WEBHOOK_SECRET`), events `payment.captured`,
+   `order.paid`, `payment.failed`, `refund.processed`, `refund.failed`.
+4. Dashboard > Account & Settings > **Payment capture**: automatic capture on (the default).
+5. Test with a test-mode UPI ID or card from Razorpay's docs, including a reject to see the
+   refund. Then switch to live keys (`rzp_live_...`) and add a live-mode webhook too.
+
+Without keys in development the app uses a **payment simulator** (a "Test payment" dialog,
+no money moves). Production refuses to start with the simulator.
+
+Fees: 2% + 18% GST per payment (about 2.36%) after Razorpay's new-merchant offer. See
+`PRICING.md`.
+
+### Phone verification (OTP)
+
+SMS verification is **off** by default (`OTP_REQUIRED=false`); everything below applies once
+you switch it on.
+
+At checkout the first tap on **Place order** sends a 6-digit code by SMS to the number
+entered. The customer types it in (Android phones can fill it from the SMS), and the
+order goes through. A verified number stays verified for 30 minutes in that browser tab,
+so a second order soon after needs no new code. Orders and customer records note whether
+the number was verified.
+
+| Protection | Limit |
+|---|---|
+| Code lifetime | 5 minutes, works once |
+| Wrong guesses | 5, then the code is locked |
+| New code | at most every 30 s, 5 per number per hour |
+| Per network | `OTP_RATE_LIMIT` codes per IP per 15 min (default 10) |
+| Daily budget | `OTP_DAILY_LIMIT` codes per day in total (default 300); after that checkout asks people to call the shop |
+| Storage | only an HMAC of each code and a SHA-256 of each verification token |
+
+**Setting up SMS in India.** TRAI rules require every business SMS to come from a
+registered sender ID with an approved template (DLT registration). MSG91 guides you
+through this, and it is the default in `render.yaml`:
+
+1. Create an MSG91 account and complete DLT registration with your business details
+   (takes a few days; you need the shop's PAN/GST or trade licence).
+2. Register a sender ID and an OTP template, for example
+   `##OTP## is your Chickit verification code. It expires in 5 minutes. Do not share it.`
+3. Create the OTP template in MSG91 with that DLT template. Copy the **template ID** and
+   your **auth key** into `MSG91_TEMPLATE_ID` and `MSG91_AUTH_KEY`, and set
+   `SMS_PROVIDER=msg91`.
+4. Place a test order with your own phone.
+
+Twilio works too (`SMS_PROVIDER=twilio`), but Indian numbers still need the same DLT
+registration on Twilio's side. SMS costs roughly Rs 0.15-0.25 each in India.
+
+In development, `SMS_PROVIDER=console` sends nothing: the code is shown on the checkout
+screen and in the server log. The server refuses to start in production with that
+setting while `OTP_REQUIRED=true`.
+
+### Customer records and targeted ads
+
+Every order is linked to a **customer** (one per phone number). The admin panel's
+**Customers** tab shows each customer's order count, spend (delivered orders), first and
+last order, whether the phone was verified, and **what they bought** (each product with
+total kilograms). You can filter by product bought, number of orders, recency (for
+example "no order for 30+ days" for win-back ads) and opt-in status.
+
+**Consent comes first.** Using personal data for advertising needs the person's consent
+under India's Digital Personal Data Protection Act, 2023. Ad platforms also require it
+for customer-list audiences, and the DPDP Rules set out how consent must be recorded
+and withdrawn. The app is built for this:
+
+- Checkout has an **opt-in box, unticked by default**: "Send me offers and new arrivals
+  by SMS or WhatsApp".
+- Customers can **stop offers** at any time on their order page. The admin can record a
+  withdrawal made by phone. The admin can never opt someone in.
+- Every grant and withdrawal is kept in `consent_events` (when, and from where) as proof.
+- **Every export includes only customers who opted in**, whatever filters are chosen.
+  This is enforced on the server.
+
+Exports (Customers tab, using the current filters):
+
+| Button | Use it for | Columns |
+|---|---|---|
+| Export for Meta ads | Facebook/Instagram Custom Audience (Ads Manager > Audiences > Custom Audience > Customer list) | `phone, fn, ln, zip, country` |
+| Export for Google Ads | Customer Match (Tools > Audience manager > Customer list) | `Phone` |
+| Export full list (Excel) | your own SMS/WhatsApp campaigns and analysis | name, phone, verified, orders, spend, dates, products bought |
+
+Meta and Google hash the phone numbers in your browser before uploading. Their
+customer-list audiences only run above a minimum matched size (check each platform's help
+for the current numbers), so a new shop needs to build its list for a while first. Treat exported files as
+confidential: delete them after uploading.
+
+Typical segments: "Bought boneless" for a new boneless cut, "No order for 30+ days" for a
+come-back offer, "3 or more orders" for a loyalty offer, or all opted-in customers as a
+seed for a Meta lookalike audience.
+
+---
+
 ## 9. Security and production-readiness checklist
 
 - [x] Passwords only from environment variables; separate butcher and admin passwords; must differ
@@ -669,15 +909,24 @@ secrets; the request log contained no tracking tokens, names or phone numbers.
 - [x] Order and items in one IMMEDIATE transaction; idempotency keys; compare-and-set status changes
 - [x] Unguessable HMAC tracking links; tracking responses mask the phone number and use `no-store`
 - [x] Uploads: 5 MB limit, extension, MIME and signature checks, decode and re-encode (EXIF/GPS stripped), random names, path-confined serving with `nosniff`
-- [x] Helmet with strict CSP (`script-src 'self'`, no inline script or style), `frame-ancestors 'none'`, HSTS in production, `no-referrer`
+- [x] Helmet with strict CSP (`script-src 'self'` plus Razorpay Checkout only, no inline script), `frame-ancestors 'none'`, HSTS in production, `strict-origin-when-cross-origin` referrer
+- [x] Online payments: server-set amounts, Checkout and webhook signatures verified (HMAC-SHA256, constant time), idempotent confirmation, amount check, automatic refunds on reject/cancel and late payments
 - [x] No CORS by default; Origin check on unsafe methods; bearer tokens (not cookies) prevent CSRF
 - [x] DOM built with `textContent` only; no `innerHTML` with data
 - [x] 20 KB JSON body limit; generic 500 messages; structured JSON logs without customer data or tracking tokens
 - [x] `/health` endpoint; graceful shutdown on SIGTERM/SIGINT; WAL mode; integrity-checked backups
 - [x] `.env`, data and backups git-ignored
-- [ ] **Before launch:** set strong unique passwords and secret, set `SHOP_PHONE`, replace placeholder photos, set real prices
-- [ ] **Before launch:** schedule off-site backups and do one test restore
-- [ ] Consider a privacy notice for collected customer data (name, phone, address) and a retention policy
+- [x] Downloadable PDF receipts: customer copy behind the signed tracking link, shop copy behind staff login, rendered on demand (nothing stored)
+- [x] Container image (non-root, health check, data in a volume) and optional continuous off-site replication (Litestream)
+- [x] Optional phone verification by SMS code (off by default; hashed codes, attempt/resend/hourly/daily limits)
+- [x] Customer records with opt-in marketing consent, withdrawal on the order page, consent audit log, consent-only exports
+- [ ] **Before launch:** finish Razorpay KYC, set live keys and the webhook, and place and refund one real ₹1 order
+- [ ] **If you switch on SMS verification:** complete DLT registration, set `SMS_PROVIDER=msg91` with your auth key and template, and test with your own phone
+- [ ] **Before launch:** mention customer records and offers (and how to stop them) in your privacy notice
+- [ ] **Before launch:** set strong unique passwords and secret, set `SHOP_PHONE`, `SHOP_ADDRESS` and `SHOP_FSSAI`, replace placeholder photos, set real prices
+- [ ] **Before launch:** turn on off-site backups (Litestream or a nightly copy) and do one test restore
+- [ ] **Before launch:** buy a domain, serve only over HTTPS, add an uptime monitor on `/health`
+- [ ] **Before launch:** publish a privacy notice (India's DPDP Act 2023 applies to the name, phone and address you collect) and decide how long to keep orders
 
 ---
 
@@ -687,8 +936,8 @@ The code is organised so these can be added without rewrites:
 
 - **Customer OTP login and order history:** add a `customers` table keyed by phone and link
   `orders.customer_id`; checkout validation and tracking stay as they are.
-- **Razorpay online payments:** add a `payments` table and a `pending_payment` status before
-  `placed` in `orderStatus.js`; verify webhooks server-side; keep cash and UPI on delivery.
+- **Partial refunds:** for a missing item, refund part of the payment from the admin panel
+  (Razorpay's refund API takes an `amount`).
 - **Multiple butchers and area routing:** add `shops` and `shop_id` on products, orders and
   sessions; scope every staff query by the session's shop.
 - **Rider app and live delivery tracking:** add a `rider` role in `sessions.js` and

@@ -19,7 +19,7 @@ const { istDayBounds, parseIstDate, DAY_MS } = require('../lib/time');
 const ORDER_NUMBER_ALPHABET = 'ABCDEFGHJKMNPQRSTUVWXYZ23456789';
 
 function randomOrderNumber() {
-  let out = 'FC-';
+  let out = 'CK-';
   for (let i = 0; i < 6; i++) out += ORDER_NUMBER_ALPHABET[crypto.randomInt(ORDER_NUMBER_ALPHABET.length)];
   return out;
 }
@@ -38,7 +38,10 @@ function groupByOrderId(rows) {
   return groups;
 }
 
-function createOrderService(db, config, logger) {
+/** Orders the shop can see: paid online, or paid on delivery. */
+const VISIBLE = "payment_status NOT IN ('pending', 'expired')";
+
+function createOrderService(db, config, logger, customers, payments) {
   const deliveryFeePaise = config.deliveryFeeRupees * 100;
 
   // Tracking tokens: "<order number>.<HMAC>". The HMAC uses the server secret
@@ -59,9 +62,12 @@ function createOrderService(db, config, logger) {
     insertOrder: db.prepare(`
       INSERT INTO orders (order_number, tracking_salt, idempotency_key, request_fingerprint, customer_name, phone,
                           address, landmark, pincode, notes, payment_method, status, subtotal_paise,
-                          delivery_fee_paise, total_paise, created_at, updated_at)
+                          delivery_fee_paise, total_paise, created_at, updated_at, customer_id, phone_verified,
+                          payment_status, board_seq)
       VALUES (@orderNumber, @salt, @idempotencyKey, @fingerprint, @customerName, @phone, @address, @landmark,
-              @pincode, @notes, @paymentMethod, 'placed', @subtotal, @deliveryFee, @total, @now, @now)`),
+              @pincode, @notes, @paymentMethod, 'placed', @subtotal, @deliveryFee, @total, @now, @now, @customerId,
+              @phoneVerified, @paymentStatus,
+              CASE WHEN @paymentStatus = 'not_required' THEN (SELECT COALESCE(MAX(board_seq), 0) + 1 FROM orders) END)`),
     insertItem: db.prepare(`
       INSERT INTO order_items (order_id, product_id, product_name, category, price_per_kg_paise, quantity_half_kg,
                                line_total_paise)
@@ -83,10 +89,10 @@ function createOrderService(db, config, logger) {
              delivered_at = CASE WHEN @to = 'delivered' THEN @now ELSE delivered_at END,
              closed_at = CASE WHEN @terminal = 1 THEN @now ELSE closed_at END
        WHERE id = @id AND status = @from`),
-    latestId: db.prepare('SELECT COALESCE(MAX(id), 0) FROM orders').pluck(),
+    latestSeq: db.prepare('SELECT COALESCE(MAX(board_seq), 0) FROM orders').pluck(),
     boardRows: db.prepare(`
       SELECT * FROM orders
-       WHERE status IN (${placeholders(ACTIVE.length)}) OR (closed_at IS NOT NULL AND closed_at >= ?)
+       WHERE ${VISIBLE} AND (status IN (${placeholders(ACTIVE.length)}) OR (closed_at IS NOT NULL AND closed_at >= ?))
        ORDER BY created_at DESC LIMIT 300`),
     dashboardTotals: db.prepare(`
       SELECT
@@ -98,9 +104,9 @@ function createOrderService(db, config, logger) {
         COALESCE(SUM(status = 'delivered'), 0)                                          AS deliveredOrders,
         COALESCE(SUM(status = 'delivered' AND delivered_at >= @start AND delivered_at < @end), 0) AS todayDelivered,
         COALESCE(SUM(status IN ('rejected', 'cancelled')), 0)                           AS rejectedOrCancelled
-      FROM orders`),
+      FROM orders WHERE ${VISIBLE}`),
     pendingTotals: db.prepare(
-      `SELECT COUNT(*) AS n, COALESCE(SUM(total_paise), 0) AS value FROM orders WHERE status IN (${placeholders(ACTIVE.length)})`,
+      `SELECT COUNT(*) AS n, COALESCE(SUM(total_paise), 0) AS value FROM orders WHERE ${VISIBLE} AND status IN (${placeholders(ACTIVE.length)})`,
     ),
   };
 
@@ -134,6 +140,8 @@ function createOrderService(db, config, logger) {
     return {
       id: row.id,
       orderNumber: row.order_number,
+      customerId: row.customer_id,
+      phoneVerified: row.phone_verified === 1,
       status: row.status,
       statusReason: row.status_reason,
       customerName: row.customer_name,
@@ -143,6 +151,9 @@ function createOrderService(db, config, logger) {
       pincode: row.pincode,
       notes: row.notes,
       paymentMethod: row.payment_method,
+      paymentStatus: row.payment_status,
+      payment: row.payment_method === 'online' ? payments.summaryFor(row.id) : null,
+      boardSeq: row.board_seq,
       items: items.map(itemDto),
       subtotal: rupees(row.subtotal_paise),
       deliveryFee: rupees(row.delivery_fee_paise),
@@ -175,9 +186,11 @@ function createOrderService(db, config, logger) {
       stageTimes,
       customerName: row.customer_name,
       phoneMasked: `******${row.phone.slice(-4)}`,
+      marketingConsent: customers.consentOf(row.customer_id),
       address: row.address,
       landmark: row.landmark,
       paymentMethod: row.payment_method,
+      paymentStatus: row.payment_status,
       items: items.map(customerItemDto),
       subtotal: rupees(row.subtotal_paise),
       deliveryFee: rupees(row.delivery_fee_paise),
@@ -187,13 +200,28 @@ function createOrderService(db, config, logger) {
     };
   }
 
+  /**
+   * Resolves a tracking token to { row, items, history }, or throws 404.
+   * "CK-" is the current order prefix; "FC-" links from before the rename still work.
+   */
+  function verifyTrackingToken(token) {
+    const match = typeof token === 'string' ? /^((?:CK|FC)-[A-Z0-9]{6})\.([A-Za-z0-9_-]{43})$/.exec(token) : null;
+    if (!match) throw notFound('Order not found. Check your tracking link.');
+    const row = stmt.orderByNumber.get(match[1]);
+    // Both strings are "XX-XXXXXX." + 43 base64url chars, so lengths always match.
+    const valid =
+      row && crypto.timingSafeEqual(Buffer.from(trackingToken(row.order_number, row.tracking_salt)), Buffer.from(token));
+    if (!valid) throw notFound('Order not found. Check your tracking link.');
+    return attachDetails([row])[0];
+  }
+
   function loadOne(id) {
     const row = stmt.orderById.get(id);
     if (!row) throw notFound('Order not found.');
     return attachDetails([row])[0];
   }
 
-  const createTx = db.transaction((input, idempotencyKey) => {
+  const createTx = db.transaction((input, idempotencyKey, { phoneVerified = false } = {}) => {
     const fp = fingerprint(input);
     const existing = stmt.byIdempotencyKey.get(idempotencyKey);
     if (existing) {
@@ -231,6 +259,10 @@ function createOrderService(db, config, logger) {
     let orderNumber = randomOrderNumber();
     while (stmt.orderNumberExists.get(orderNumber)) orderNumber = randomOrderNumber();
     const now = Date.now();
+    const customerId = customers.upsertForOrder(
+      { phone: input.phone, name: input.customerName, phoneVerified, marketingConsent: input.marketingConsent },
+      now,
+    );
     const info = stmt.insertOrder.run({
       orderNumber,
       salt: crypto.randomBytes(16).toString('hex'),
@@ -247,6 +279,9 @@ function createOrderService(db, config, logger) {
       deliveryFee: deliveryFeePaise,
       total: subtotal + deliveryFeePaise,
       now,
+      customerId,
+      phoneVerified: phoneVerified ? 1 : 0,
+      paymentStatus: input.paymentMethod === 'online' ? 'pending' : 'not_required',
     });
     const orderId = Number(info.lastInsertRowid);
     for (const l of lines) {
@@ -290,8 +325,13 @@ function createOrderService(db, config, logger) {
   }
 
   return {
-    create(input, idempotencyKey) {
-      const { id, replayed } = createTx.immediate(input, idempotencyKey);
+    /** True when this checkout attempt already created an order (a retry). */
+    hasIdempotencyKey(idempotencyKey) {
+      return Boolean(stmt.byIdempotencyKey.get(idempotencyKey));
+    },
+
+    create(input, idempotencyKey, flags = {}) {
+      const { id, replayed } = createTx.immediate(input, idempotencyKey, flags);
       const detail = loadOne(id);
       if (!replayed) logger.info('order placed', { orderId: id, items: detail.items.length });
       return {
@@ -303,14 +343,31 @@ function createOrderService(db, config, logger) {
 
     /** Returns the order only when the token's signature matches. */
     getByTrackingToken(token) {
-      const match = typeof token === 'string' ? /^(FC-[A-Z0-9]{6})\.([A-Za-z0-9_-]{43})$/.exec(token) : null;
-      if (!match) throw notFound('Order not found. Check your tracking link.');
-      const row = stmt.orderByNumber.get(match[1]);
-      // Both strings are "FC-XXXXXX." + 43 base64url chars, so lengths always match.
-      const valid =
-        row && crypto.timingSafeEqual(Buffer.from(trackingToken(row.order_number, row.tracking_salt)), Buffer.from(token));
-      if (!valid) throw notFound('Order not found. Check your tracking link.');
-      return customerDto(attachDetails([row])[0]);
+      return customerDto(verifyTrackingToken(token));
+    },
+
+    /** Internal order id for a valid tracking token (404 otherwise). */
+    idForTrackingToken(token) {
+      return verifyTrackingToken(token).row.id;
+    },
+
+    /** Customer turns marketing messages on or off from their order page. */
+    setMarketingConsentByToken(token, granted) {
+      const { row } = verifyTrackingToken(token);
+      if (!row.customer_id) throw notFound('Order not found. Check your tracking link.');
+      customers.recordConsent(row.customer_id, granted, 'tracking_page');
+      return { marketingConsent: customers.consentOf(row.customer_id) };
+    },
+
+    /** Raw order, items and history for the customer copy of the receipt. */
+    receiptByTrackingToken(token) {
+      const order = verifyTrackingToken(token);
+      return { ...order, payment: payments.summaryFor(order.row.id) };
+    },
+
+    /** Raw order, items and history for the shop copy of the receipt. */
+    receiptById(id) {
+      return { ...loadOne(id), payment: payments.summaryFor(id) };
     },
 
     getStaff(id) {
@@ -319,18 +376,21 @@ function createOrderService(db, config, logger) {
 
     /**
      * Butcher board: every open order plus orders closed in the last 18 hours,
-     * newest first. latestOrderId lets the panel detect brand-new orders.
+     * newest first. Unpaid online orders are not shown. latestSeq (board_seq of\n     * the newest order to reach the shop) lets the panel detect new orders.
      */
     listBoard() {
       const since = Date.now() - 18 * 60 * 60 * 1000;
       const rows = stmt.boardRows.all(...ACTIVE, since);
-      return { orders: attachDetails(rows).map(staffDto), latestOrderId: stmt.latestId.get() };
+      return { orders: attachDetails(rows).map(staffDto), latestSeq: stmt.latestSeq.get() };
     },
 
-    changeStatus(id, { status, reason, expectedStatus }, actor) {
+    async changeStatus(id, { status, reason, expectedStatus }, actor) {
       const fromStatus = db.transaction(() => {
         const row = stmt.orderById.get(id);
         if (!row) throw notFound('Order not found.');
+        if (row.payment_status === 'pending' || row.payment_status === 'expired') {
+          throw conflict('This order has not been paid, so the shop cannot act on it.', 'PAYMENT_PENDING');
+        }
         if (expectedStatus && row.status !== expectedStatus) {
           throw conflict(`This order is already "${row.status.replace(/_/g, ' ')}". The list has been refreshed.`, 'STATUS_CHANGED', {
             currentStatus: row.status,
@@ -355,6 +415,10 @@ function createOrderService(db, config, logger) {
         return row.status;
       }).immediate();
       logger.info('order status changed', { orderId: id, from: fromStatus, to: status, by: actor.role });
+      // A paid order that the shop rejects or cancels is refunded in full.
+      if ((status === 'rejected' || status === 'cancelled') && stmt.orderById.get(id).payment_status === 'paid') {
+        await payments.refund(id, reason);
+      }
       return staffDto(loadOne(id));
     },
 

@@ -1,0 +1,46 @@
+# Chickit on any Linux server with Docker (VPS such as DigitalOcean, Hetzner,
+# AWS Lightsail). Put Nginx + Certbot (deploy/nginx-chickit.conf) or Caddy in
+# front for HTTPS; the app only listens on localhost.
+#
+#   docker compose up -d --build                     # app only
+#   docker compose --profile backup up -d --build    # app + continuous off-site backup
+#
+# All data lives in the named volume "chickit-data" (/var/lib/docker/volumes/...).
+# It survives rebuilds, restarts and upgrades. Back it up off the server: see the
+# litestream service below and README, "Production: hosting, storage and backups".
+services:
+  app:
+    build: .
+    image: chickit:latest
+    restart: unless-stopped
+    env_file: .env
+    environment:
+      NODE_ENV: production
+      DATA_DIR: /data
+      TRUST_PROXY: "1"
+    ports:
+      - "127.0.0.1:3000:3000"
+    volumes:
+      - chickit-data:/data
+    stop_grace_period: 15s
+    logging:
+      driver: json-file
+      options: { max-size: "10m", max-file: "5" }
+
+  # Streams every database change to S3-compatible object storage (Cloudflare R2,
+  # Backblaze B2, AWS S3) within seconds, so losing the whole server loses at most
+  # a few seconds of orders. Needs the LITESTREAM_* values in .env.
+  litestream:
+    image: litestream/litestream:0.3.13
+    profiles: ["backup"]
+    restart: unless-stopped
+    command: replicate
+    env_file: .env
+    volumes:
+      - chickit-data:/data
+      - ./deploy/litestream.yml:/etc/litestream.yml:ro
+    depends_on:
+      - app
+
+volumes:
+  chickit-data:
