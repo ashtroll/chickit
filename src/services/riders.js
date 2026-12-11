@@ -2,6 +2,7 @@
 /**
  * Rider accounts: one login per rider (phone + password), managed by the admin.
  * Passwords are hashed with scrypt and a per-rider random salt.
+ * Each rider covers some zones, or every zone when none are chosen.
  */
 const crypto = require('node:crypto');
 const { promisify } = require('node:util');
@@ -58,6 +59,15 @@ function createRiderService(db, logger) {
           WHERE t.rider_id = r.id AND t.started_at >= @from AND t.started_at < @to) AS trip_orders
       FROM riders r
       ORDER BY r.is_active DESC, r.name COLLATE NOCASE`),
+    riderZones: db.prepare(`
+      SELECT rz.rider_id, z.id, z.name, z.color FROM rider_zones rz JOIN zones z ON z.id = rz.zone_id
+       ORDER BY z.name COLLATE NOCASE`),
+    zonesOf: db.prepare(`
+      SELECT z.id, z.name, z.color FROM rider_zones rz JOIN zones z ON z.id = rz.zone_id
+       WHERE rz.rider_id = ? ORDER BY z.name COLLATE NOCASE`),
+    knownZones: db.prepare('SELECT COUNT(*) FROM zones WHERE id IN (SELECT value FROM json_each(?))').pluck(),
+    clearZones: db.prepare('DELETE FROM rider_zones WHERE rider_id = ?'),
+    addZone: db.prepare('INSERT INTO rider_zones (rider_id, zone_id) VALUES (?, ?)'),
   };
 
   const dto = (row) => ({
@@ -75,6 +85,17 @@ function createRiderService(db, logger) {
     return row;
   }
 
+  /** The rider's zones ({ id, name, color }); none means the rider covers every zone. */
+  const withZones = (rider) => ({ ...rider, zones: stmt.zonesOf.all(rider.id) });
+
+  function saveZones(id, zoneIds) {
+    if (stmt.knownZones.get(JSON.stringify(zoneIds)) !== zoneIds.length) {
+      throw badRequest('One of those zones no longer exists. Refresh and try again.', { zoneIds: 'Choose the zones from the list.' });
+    }
+    stmt.clearZones.run(id);
+    for (const zoneId of zoneIds) stmt.addZone.run(id, zoneId);
+  }
+
   function assertPhoneFree(phone, exceptId = null) {
     const other = stmt.byPhone.get(phone);
     if (other && other.id !== exceptId) {
@@ -85,18 +106,22 @@ function createRiderService(db, logger) {
   return {
     dto,
 
-    async create({ name, phone, password }) {
+    async create({ name, phone, password, zoneIds = [] }) {
       assertPhoneFree(phone);
       const hash = await hashPassword(password);
-      assertPhoneFree(phone); // checked again: hashing yields to other requests
-      const now = Date.now();
-      const id = Number(stmt.insert.run(name, phone, hash, now, now).lastInsertRowid);
-      logger.info('rider added', { riderId: id });
-      return dto(get(id));
+      const id = db.transaction(() => {
+        assertPhoneFree(phone); // checked again: hashing yields to other requests
+        const now = Date.now();
+        const newId = Number(stmt.insert.run(name, phone, hash, now, now).lastInsertRowid);
+        saveZones(newId, zoneIds);
+        return newId;
+      })();
+      logger.info('rider added', { riderId: id, zones: zoneIds.length });
+      return withZones(dto(get(id)));
     },
 
     /** Partial update. Switching a rider off or changing the password ends their sessions. */
-    async update(id, { name, phone, isActive, password }) {
+    async update(id, { name, phone, isActive, password, zoneIds }) {
       get(id);
       const hash = password ? await hashPassword(password) : null;
       if (phone) assertPhoneFree(phone, id);
@@ -107,9 +132,10 @@ function createRiderService(db, logger) {
         if (isActive !== undefined) stmt.setActive.run(isActive ? 1 : 0, isActive ? 1 : 0, now, id);
         if (hash) stmt.setPassword.run(hash, now, id);
         if (isActive === false || hash) stmt.endSessions.run(id);
+        if (zoneIds) saveZones(id, zoneIds);
       })();
-      logger.info('rider updated', { riderId: id, active: isActive, passwordReset: Boolean(hash) });
-      return dto(get(id));
+      logger.info('rider updated', { riderId: id, active: isActive, passwordReset: Boolean(hash), zones: zoneIds?.length });
+      return withZones(dto(get(id)));
     },
 
     /** The active rider with this phone and password, or null. */
@@ -134,8 +160,14 @@ function createRiderService(db, logger) {
       if (fromMs === null) throw badRequest('Invalid "from" date.', { from: 'Use YYYY-MM-DD.' });
       if (toMs === null) throw badRequest('Invalid "to" date.', { to: 'Use YYYY-MM-DD.' });
       const rows = stmt.statsRows.all({ from: fromMs, to: toMs + DAY_MS });
+      const zonesByRider = new Map();
+      for (const z of stmt.riderZones.all()) {
+        if (!zonesByRider.has(z.rider_id)) zonesByRider.set(z.rider_id, []);
+        zonesByRider.get(z.rider_id).push({ id: z.id, name: z.name, color: z.color });
+      }
       return rows.map((r) => ({
         ...dto(r),
+        zones: zonesByRider.get(r.id) || [],
         delivered: r.delivered,
         failedAttempts: r.failed,
         carrying: r.carrying,

@@ -1025,6 +1025,12 @@ new one can be drawn right up to its neighbours.
   from the shop (`SHOP_LAT`/`SHOP_LNG`) using the door pins. "Route for all stops in
   Google Maps" opens one route through every stop. It is a plain link, so it needs no
   Google key. Each stop still needs the customer's 4-digit code.
+- **Riders by zone:** in Admin > Riders, **Change** under Zones picks the zones a rider
+  covers. They then see, get alerts for and can take only those zones' orders (the
+  server refuses any other). A rider with no zones ticked covers every zone. When
+  nobody covering a zone is on duty, its orders go to on-duty riders of the zones that
+  touch it on the map (within 150 m counts as touching), marked "Next to your zone". If
+  those riders are off duty too, every on-duty rider sees the orders, so none wait.
 - **Numbers:** Admin > Zones shows orders, deliveries, sales and average delivery time
   per zone; Admin > Riders shows trips and orders per trip.
 

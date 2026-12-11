@@ -406,6 +406,19 @@ const MIGRATIONS = [
       ALTER TABLE orders DROP COLUMN area_name;
     `,
   },
+  {
+    version: 9,
+    name: 'riders assigned to zones',
+    // The zones each rider covers. A rider with no rows covers every zone.
+    sql: `
+      CREATE TABLE rider_zones (
+        rider_id INTEGER NOT NULL REFERENCES riders(id) ON DELETE CASCADE,
+        zone_id  INTEGER NOT NULL REFERENCES zones(id) ON DELETE CASCADE,
+        PRIMARY KEY (rider_id, zone_id)
+      ) WITHOUT ROWID;
+      CREATE INDEX idx_rider_zones_zone ON rider_zones (zone_id);
+    `,
+  },
 ];
 
 function runMigrations(db, logger) {

@@ -13,6 +13,7 @@ const MAX_ITEMS_PER_ORDER = 20;
 const MAX_HALF_KG_UNITS = 40; // 20 kg of any one product per order
 const MAX_PRICE_RUPEES = 100000;
 const MAX_ZONE_CORNERS = 200;
+const MAX_RIDER_ZONES = 50;
 
 /** Collapse whitespace and strip control characters from free text. */
 function cleanText(value) {
@@ -304,6 +305,15 @@ function validateRiderInput(body, { partial = false } = {}) {
     const v = parseBoolean(body.isActive);
     if (v === null) errors.isActive = 'isActive must be true or false.';
     else out.isActive = v;
+  }
+  // The zones this rider covers; an empty list means every zone.
+  if (has('zoneIds')) {
+    const ids = body.zoneIds;
+    if (!Array.isArray(ids) || ids.length > MAX_RIDER_ZONES || !ids.every((id) => Number.isSafeInteger(id) && id > 0)) {
+      errors.zoneIds = 'Choose the zones from the list.';
+    } else {
+      out.zoneIds = [...new Set(ids)];
+    }
   }
   if (partial && !Object.keys(out).length && !Object.keys(errors).length) throw badRequest('Nothing to change.');
   return finish(errors, out);

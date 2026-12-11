@@ -824,6 +824,65 @@ function resetPassword(rider) {
   });
 }
 
+/** Ticks the zones a rider covers. None ticked: the rider takes orders from every zone. */
+async function chooseRiderZones(rider) {
+  let all;
+  try {
+    all = (await call('/api/admin/zones')).zones;
+  } catch (err) {
+    if (err.status !== 401) toast(err.message, 'error', 5000);
+    return;
+  }
+  const mine = new Set(rider.zones.map((z) => z.id));
+  const shown = all.filter((z) => z.isActive || mine.has(z.id));
+  if (!shown.length) {
+    toast('Draw your delivery zones in the Zones tab first.', 'info', 5000);
+    return;
+  }
+  const boxes = shown.map((z) =>
+    el(
+      'label',
+      { class: 'zone-pick__option' },
+      el('input', { type: 'checkbox', value: String(z.id), checked: mine.has(z.id) }),
+      zoneTag(z),
+      z.isActive ? null : el('span', { class: 'cell-note' }, 'switched off'),
+    ),
+  );
+  confirmDialog({
+    title: `Zones for ${rider.name}`,
+    body: el(
+      'fieldset',
+      { class: 'zone-pick', 'aria-describedby': 'zone-pick-help' },
+      el('legend', { class: 'visually-hidden' }, `Zones ${rider.name} covers`),
+      el('div', { class: 'zone-pick__list' }, boxes),
+      el(
+        'p',
+        { class: 'field__hint', id: 'zone-pick-help' },
+        'They get orders from these zones only. When a zone has no rider on duty, its orders go to riders of the zones next to it. Tick none to let them take orders from every zone.',
+      ),
+    ),
+    confirmLabel: 'Save zones',
+    onConfirm: () => {
+      const zoneIds = boxes.map((b) => b.querySelector('input')).filter((i) => i.checked).map((i) => Number(i.value));
+      const names = shown.filter((z) => zoneIds.includes(z.id)).map((z) => z.name);
+      return updateRider(rider, { zoneIds }, names.length ? `${rider.name} now covers ${names.join(', ')}.` : `${rider.name} now takes orders from every zone.`);
+    },
+  });
+}
+
+function riderZonesCell(r) {
+  return el(
+    'td',
+    {},
+    el(
+      'div',
+      { class: 'rider-zones' },
+      r.zones.length ? r.zones.map((z) => zoneTag(z)) : el('span', { class: 'cell-note' }, 'All zones'),
+      el('button', { type: 'button', class: 'btn btn--ghost btn--sm', text: 'Change', 'aria-label': `Change zones for ${r.name}`, onclick: () => chooseRiderZones(r) }),
+    ),
+  );
+}
+
 function renderRiderTable(host, list) {
   if (!list.length) {
     host.replaceChildren(el('p', { class: 'empty-state' }, 'No riders yet. Add one above; they log in at /#rider with their phone number.'));
@@ -835,6 +894,7 @@ function renderRiderTable(host, list) {
       {},
       el('th', { scope: 'row' }, r.name, el('p', { class: 'cell-note' }, el('a', { href: `tel:+91${r.phone}` }, r.phone))),
       el('td', {}, r.isActive ? (r.onDuty ? 'On duty' : 'Off duty') : 'Switched off'),
+      riderZonesCell(r),
       el('td', { class: 'num' }, String(r.delivered)),
       el('td', { class: 'num' }, String(r.failedAttempts)),
       el('td', { class: 'num nowrap' }, r.avgDeliveryMinutes === null ? 'None' : `${r.avgDeliveryMinutes} min`),
@@ -860,7 +920,7 @@ function renderRiderTable(host, list) {
       el(
         'table',
         { class: 'data-table data-table--riders' },
-        el('thead', {}, el('tr', {}, ['Rider', 'Now', 'Delivered', 'Couldn\'t deliver', 'Avg. time', 'Trips', 'Orders per trip', 'Out now', ''].map((h) => el('th', { scope: 'col' }, h)))),
+        el('thead', {}, el('tr', {}, ['Rider', 'Now', 'Zones', 'Delivered', 'Couldn\'t deliver', 'Avg. time', 'Trips', 'Orders per trip', 'Out now', ''].map((h) => el('th', { scope: 'col' }, h)))),
         el('tbody', {}, rows),
       ),
     ),
@@ -883,7 +943,7 @@ async function loadRiders() {
 function renderRidersTab() {
   panel().replaceChildren(
     el('h2', { class: 'panel-title' }, 'Riders'),
-    el('p', { class: 'panel-lede' }, 'Each rider has their own login at /#rider. Numbers below count deliveries finished, failed attempts reported, the average time from pickup to the door and the trips taken, for the dates you choose.'),
+    el('p', { class: 'panel-lede' }, 'Each rider has their own login at /#rider. Give a rider zones to send them only those orders; a zone with nobody on duty is covered by the riders next to it. Numbers below count deliveries finished, failed attempts reported, the average time from pickup to the door and the trips taken, for the dates you choose.'),
     riderForm(),
     riderRangeFilters(),
     el('div', { id: 'rider-results', 'aria-live': 'polite' }),

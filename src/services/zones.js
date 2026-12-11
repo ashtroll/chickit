@@ -9,10 +9,12 @@
  *  - Where zones overlap, the smaller zone wins (the more specific area).
  *  - Riders see ready orders grouped by zone and take a zone's orders in one
  *    trip, up to the "orders per trip" setting.
+ *  - Zones that touch on the map (or nearly: within 150 m) are neighbours.
+ *    When a zone has no rider on duty, its orders go to the neighbours' riders.
  */
 const { badRequest, conflict, notFound } = require('../lib/errors');
 const { parseIstDate, istDayBounds, DAY_MS } = require('../lib/time');
-const { pointInPolygon, polygonArea } = require('../lib/geo');
+const { pointInPolygon, polygonArea, polygonsNear } = require('../lib/geo');
 
 /** Tag colours the admin chooses from: distinct, and readable with white text. */
 const ZONE_COLORS = Object.freeze(['#1d6b4f', '#b4462b', '#2f5d9e', '#8a5a00', '#7b3f8c', '#0f7c86', '#a3324f', '#4d5b1f']);
@@ -104,6 +106,21 @@ function createZoneService(db, logger) {
     },
 
     tripMaxOrders,
+
+    /** Map<zoneId, Set<zoneId>> of switched-on zones that touch each other on the map. */
+    neighbours() {
+      const list = activeZones();
+      const map = new Map(list.map((z) => [z.row.id, new Set()]));
+      for (let i = 0; i < list.length; i++) {
+        for (let j = i + 1; j < list.length; j++) {
+          if (polygonsNear(list[i].boundary, list[j].boundary)) {
+            map.get(list[i].row.id).add(list[j].row.id);
+            map.get(list[j].row.id).add(list[i].row.id);
+          }
+        }
+      }
+      return map;
+    },
 
     setTripMaxOrders(n) {
       stmt.saveSetting.run('trip_max_orders', String(n), Date.now());

@@ -239,7 +239,16 @@
   .rider-form__grid { grid-template-columns: 1.2fr 1fr 1fr auto; align-items: start; }
   .rider-form__grid > .btn { margin-top: 1.75rem; min-height: 48px; }
 }
-.data-table--riders { min-width: 760px; }
+.data-table--riders { min-width: 900px; }
+/* Zones a rider covers: tags wrap under each other in a narrow column. */
+.rider-zones { display: flex; flex-wrap: wrap; align-items: center; gap: 0.3rem; max-width: 15rem; }
+.my-zones { display: flex; flex-wrap: wrap; align-items: center; gap: 0.35rem; margin: 0 0 0.75rem; }
+.my-zones__label { font-size: 0.85rem; font-weight: 700; color: var(--ink-soft); margin-right: 0.2rem; }
+.zone-group__cover { margin: 0.2rem 0 0; font-size: 0.85rem; font-weight: 700; color: var(--ink-soft); }
+.zone-pick { border: 0; padding: 0; margin: 0; display: grid; gap: 0.75rem; }
+.zone-pick__list { display: grid; gap: 0.25rem; }
+.zone-pick__option { display: flex; align-items: center; gap: 0.75rem; min-height: 44px; cursor: pointer; }
+.zone-pick__option input { width: 22px; height: 22px; accent-color: var(--ink); flex: none; }
 .cell-actions { display: flex; gap: 0.4rem; flex-wrap: wrap; }
 
 /* Erase-customer confirmation: what goes, what stays */

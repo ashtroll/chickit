@@ -13,6 +13,11 @@
  *    rider still has some on the way join the same trip.
  *  - The rider's stops are listed nearest-first from the shop, using the
  *    customers' map pins; orders without a pin come last.
+ *  - Riders see and take only the orders of the zones they cover (a rider with
+ *    no zones covers every zone). When nobody covering a zone is on duty, its
+ *    orders go to on-duty riders of the neighbouring zones; when those are off
+ *    too, to every on-duty rider, so no order is left waiting. Orders with no
+ *    zone go to everyone.
  *  - A rider can only finish their own orders, and only with the right code.
  *    After MAX_CODE_ATTEMPTS wrong codes the order is flagged to the shop.
  *  - A rider never cancels. A failed attempt goes to the shop, which sends
@@ -70,6 +75,12 @@ function createDeliveryService(db, config, logger, orders, riders, zones) {
     openTrip: db.prepare(`
       SELECT trip_id FROM orders WHERE status = 'out_for_delivery' AND rider_id = ? AND trip_id IS NOT NULL
        ORDER BY picked_up_at DESC LIMIT 1`).pluck(),
+    myZones: db.prepare(`
+      SELECT z.id, z.name, z.color FROM rider_zones rz JOIN zones z ON z.id = rz.zone_id
+       WHERE rz.rider_id = ? ORDER BY z.name COLLATE NOCASE`),
+    onDutyZones: db.prepare(`
+      SELECT (SELECT json_group_array(zone_id) FROM rider_zones WHERE rider_id = r.id) FROM riders r
+       WHERE r.is_active = 1 AND r.on_duty = 1`).pluck(),
     insertTrip: db.prepare('INSERT INTO rider_trips (rider_id, zone_id, started_at) VALUES (?, ?, ?)'),
     todayTrips: db.prepare('SELECT COUNT(*) FROM rider_trips WHERE rider_id = ? AND started_at >= ? AND started_at < ?').pluck(),
     deliver: db.prepare(`
@@ -116,8 +127,35 @@ function createDeliveryService(db, config, logger, orders, riders, zones) {
     return row;
   }
 
+  /**
+   * Who may take a zone's orders, as seen by one rider. Returns a function of
+   * zone id: 'yours' (a zone they cover), 'nearby' (a neighbouring zone with
+   * nobody on duty), 'open' (no zone, or nobody nearby either) or null (another
+   * rider's zone).
+   */
+  function coverFor(riderId) {
+    const own = new Set(stmt.myZones.all(riderId).map((z) => z.id));
+    const onDuty = stmt.onDutyZones.all().map((json) => new Set(JSON.parse(json)));
+    const covers = (set, zoneId) => set.size === 0 || set.has(zoneId);
+    const neighbours = own.size ? zones.neighbours() : null;
+    const seen = new Map();
+    return (zoneId) => {
+      if (!zoneId || covers(own, zoneId)) return zoneId ? 'yours' : 'open';
+      if (!seen.has(zoneId)) {
+        let cover = null;
+        if (!onDuty.some((set) => covers(set, zoneId))) {
+          const near = [...(neighbours.get(zoneId) || [])];
+          if (near.some((id) => own.has(id))) cover = 'nearby';
+          else if (!onDuty.some((set) => near.some((id) => set.has(id)))) cover = 'open';
+        }
+        seen.set(zoneId, cover);
+      }
+      return seen.get(zoneId);
+    };
+  }
+
   /** Ready-for-pickup card: area and bag contents only, no personal details. */
-  function queueDto(rows) {
+  function queueDto(rows, cover) {
     if (!rows.length) return [];
     const zoneTags = zones.tags();
     const items = new Map();
@@ -133,6 +171,7 @@ function createDeliveryService(db, config, logger, orders, riders, zones) {
         pincode: row.pincode,
         landmark: row.landmark,
         zone: row.zone_id ? zoneTags.get(row.zone_id) || null : null,
+        cover: cover(row.zone_id),
         items: list,
         totalKg: list.reduce((sum, i) => sum + i.quantityKg, 0),
         readyAt: row.updated_at,
@@ -174,10 +213,12 @@ function createDeliveryService(db, config, logger, orders, riders, zones) {
     /** Ready queue, this rider's deliveries and duty status (one poll for the whole panel). */
     board(riderId) {
       const rider = activeRider(riderId);
+      const cover = coverFor(riderId);
       return {
         onDuty: rider.on_duty === 1,
         tripMaxOrders: zones.tripMaxOrders(),
-        ready: queueDto(stmt.readyRows.all()),
+        myZones: stmt.myZones.all(riderId),
+        ready: queueDto(stmt.readyRows.all().filter((row) => cover(row.zone_id)), cover),
         mine: mine(riderId),
       };
     },
@@ -201,6 +242,7 @@ function createDeliveryService(db, config, logger, orders, riders, zones) {
     pickupTrip(riderId, orderIds, actor) {
       const result = db.transaction(() => {
         activeRider(riderId, { needDuty: true });
+        const cover = coverFor(riderId);
         const max = zones.tripMaxOrders();
         const carrying = stmt.carrying.get(riderId);
         if (carrying + orderIds.length > max) {
@@ -227,6 +269,10 @@ function createDeliveryService(db, config, logger, orders, riders, zones) {
             skipped.push({ id, orderNumber: row?.order_number || '', takenByOther: row?.status === 'out_for_delivery' });
             continue;
           }
+          if (!cover(row.zone_id)) {
+            skipped.push({ id, orderNumber: row.order_number, otherZone: true });
+            continue;
+          }
           if (tripId === null) tripId = Number(stmt.insertTrip.run(riderId, row.zone_id, now).lastInsertRowid);
           if (stmt.pickup.run({ id, riderId, tripId, now }).changes !== 1) {
             skipped.push({ id, orderNumber: row.order_number, takenByOther: true });
@@ -236,6 +282,14 @@ function createDeliveryService(db, config, logger, orders, riders, zones) {
           picked.push(id);
         }
         if (!picked.length) {
+          if (skipped.every((s) => s.otherZone)) {
+            throw conflict(
+              orderIds.length === 1
+                ? "This order is for another zone's rider."
+                : "These orders are for another zone's rider.",
+              'OTHER_ZONE',
+            );
+          }
           throw conflict(
             skipped.length === 1 && skipped[0].takenByOther
               ? 'Another rider has picked up this order.'

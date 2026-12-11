@@ -362,15 +362,23 @@ function tripBar(mine) {
   );
 }
 
-/** Ready orders by zone: the busiest zone first, orders with no zone last. */
+const COVER_RANK = { yours: 0, nearby: 1, open: 2 };
+const COVER_NOTE = {
+  nearby: 'Next to your zone. Nobody for this zone is on duty.',
+  open: 'Nobody for this zone or the zones next to it is on duty.',
+};
+
+/** Ready orders by zone: the rider's own zones first, then zones they are covering; busiest first, no zone last. */
 function readyGroups(ready) {
   const groups = new Map();
   for (const o of ready) {
     const key = o.zone ? o.zone.id : 0;
-    if (!groups.has(key)) groups.set(key, { zone: o.zone, orders: [] });
+    if (!groups.has(key)) groups.set(key, { zone: o.zone, cover: o.cover, orders: [] });
     groups.get(key).orders.push(o);
   }
-  return [...groups.values()].sort((a, b) => Number(!a.zone) - Number(!b.zone) || b.orders.length - a.orders.length);
+  return [...groups.values()].sort(
+    (a, b) => Number(!a.zone) - Number(!b.zone) || (COVER_RANK[a.cover] ?? 0) - (COVER_RANK[b.cover] ?? 0) || b.orders.length - a.orders.length,
+  );
 }
 
 function zoneGroup(group) {
@@ -390,6 +398,7 @@ function zoneGroup(group) {
         { class: 'zone-group__title' },
         el('h3', { id: `zone-${key}`, class: 'zone-group__name' }, group.zone ? zoneTag(group.zone, { large: true }) : name),
         el('p', { class: 'zone-group__facts' }, `${plural(group.orders.length, 'order')} ready · ${formatKg(kg)}`),
+        group.zone && board.myZones?.length && COVER_NOTE[group.cover] ? el('p', { class: 'zone-group__cover' }, COVER_NOTE[group.cover]) : null,
       ),
       group.orders.length > 1 && space > 1
         ? el('button', {
@@ -468,6 +477,9 @@ function renderDeliveries() {
           'section',
           { class: 'rider-section', 'aria-labelledby': 'ready-title' },
           el('h2', { class: 'rider-section__title', id: 'ready-title' }, `Ready for pickup (${ready.length})`),
+          board.myZones?.length
+            ? el('p', { class: 'my-zones' }, el('span', { class: 'my-zones__label' }, 'Your zones'), ...board.myZones.map((z) => zoneTag(z)))
+            : null,
           ready.length && board.onDuty
             ? el(
                 'p',
