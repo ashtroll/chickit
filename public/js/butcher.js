@@ -1,6 +1,8 @@
 // Butcher panel (#butcher): live incoming orders with sound alerts, the order
-// workflow, and today's stock toggles.
-import { el, $, formatINR, formatKg, formatDateTime, timeAgo, createPoller, toast, confirmDialog, withBusy, PAYMENT_LABELS } from './lib.js';
+// workflow (riders pick up Ready orders in the rider panel), failed-delivery
+// decisions, and today's stock toggles.
+import { el, $, formatINR, formatKg, formatDateTime, timeAgo, createPoller, toast, confirmDialog, withBusy, paymentSummary } from './lib.js';
+import { createAlerts } from './alerts.js';
 import {
   getToken,
   staffApi,
@@ -11,23 +13,28 @@ import {
   statusBadge,
   setConnectionBanner,
   preserveFocus,
+  receiptButton,
   STATUS_LABEL,
 } from './staff-common.js';
 
 const ROLE = 'butcher';
-const LAST_SEEN_KEY = 'freshcut.butcher.lastSeenOrderId';
-const SOUND_KEY = 'freshcut.butcher.sound';
-const PANEL_TITLE = 'Butcher panel | FreshCut';
+const LAST_SEEN_KEY = 'chickit.butcher.lastSeenOrderId';
+const SOUND_KEY = 'chickit.butcher.sound';
+const PANEL_TITLE = 'Butcher panel | Chickit';
 
 /** Next step for each open status. Cancel is offered separately. */
 const NEXT_ACTION = {
   placed: { to: 'accepted', label: 'Accept order', done: 'accepted' },
   accepted: { to: 'preparing', label: 'Start preparing', done: 'moved to preparing' },
   preparing: { to: 'ready', label: 'Mark ready', done: 'marked ready for pickup' },
-  ready: { to: 'out_for_delivery', label: 'Hand to rider', done: 'handed to the rider' },
+  ready: { to: 'out_for_delivery', label: 'Send out without a rider', done: 'sent out for delivery' },
   out_for_delivery: { to: 'delivered', label: 'Mark delivered', done: 'marked delivered' },
 };
 const isPlaced = (o) => o.status === 'placed';
+/** A rider could not deliver, or typed the wrong code too often: the shop must act. */
+const needsDecision = (o) => Boolean(o.openAttempt || o.codeLocked);
+const READY_WAIT_ALERT_MS = 10 * 60 * 1000;
+const minutesSince = (ms) => Math.max(0, Math.round((Date.now() - ms) / 60000));
 const FILTERS = [
   {
     id: 'new',
@@ -59,88 +66,51 @@ const view = { tab: 'orders', filter: 'new' };
 let orders = [];
 let lastRendered = '';
 let freshIds = new Set();
-let audioCtx = null;
+let seenDecisions = null; // keys of failed deliveries already announced (null until the first poll)
 let tabs = null;
 let products = [];
 
 // ---------------- Sound ----------------
-const soundEnabled = () => localStorage.getItem(SOUND_KEY) !== 'off';
-
-/** Browsers only allow audio after a user gesture, so the context is created on click. */
-function unlockAudio() {
-  if (!audioCtx) {
-    const Ctx = window.AudioContext || window.webkitAudioContext;
-    if (!Ctx) return;
-    audioCtx = new Ctx();
-  }
-  if (audioCtx.state === 'suspended') audioCtx.resume();
-}
-
-function beep() {
-  if (!soundEnabled() || !audioCtx || audioCtx.state !== 'running') return;
-  const now = audioCtx.currentTime;
-  [0, 0.22].forEach((offset) => {
-    const osc = audioCtx.createOscillator();
-    const gain = audioCtx.createGain();
-    osc.type = 'square';
-    osc.frequency.value = 880;
-    gain.gain.setValueAtTime(0.0001, now + offset);
-    gain.gain.exponentialRampToValueAtTime(0.25, now + offset + 0.02);
-    gain.gain.exponentialRampToValueAtTime(0.0001, now + offset + 0.16);
-    osc.connect(gain).connect(audioCtx.destination);
-    osc.start(now + offset);
-    osc.stop(now + offset + 0.18);
-  });
-}
-
-function soundButton() {
-  const btn = el('button', { type: 'button', class: 'btn btn--outline btn--sm', 'aria-pressed': 'false' });
-  const sync = () => {
-    const on = soundEnabled() && audioCtx?.state === 'running';
-    btn.textContent = on ? 'Sound on' : 'Turn sound on';
-    btn.setAttribute('aria-pressed', String(on));
-    btn.classList.toggle('btn--dark', !on);
-  };
-  btn.addEventListener('click', () => {
-    if (soundEnabled() && audioCtx?.state === 'running') {
-      localStorage.setItem(SOUND_KEY, 'off');
-    } else {
-      localStorage.setItem(SOUND_KEY, 'on');
-      unlockAudio();
-      setTimeout(() => {
-        beep();
-        sync();
-      }, 50);
-    }
-    sync();
-  });
-  sync();
-  return btn;
-}
+const sound = createAlerts(SOUND_KEY);
 
 // ---------------- New-order detection ----------------
 /**
  * The highest order id already announced is stored on the device, so a page
  * refresh or a network blip never re-announces old orders.
+ * latestSeq is the board position of the newest order to reach the shop
+ * (online orders get one only once paid).
  */
-function detectNewOrders(latestOrderId) {
+function detectNewOrders(latestSeq) {
   const stored = Number(localStorage.getItem(LAST_SEEN_KEY));
-  if (!Number.isInteger(stored) || stored <= 0 || stored > latestOrderId) {
-    localStorage.setItem(LAST_SEEN_KEY, String(latestOrderId)); // first run: baseline, no alert
+  if (!Number.isInteger(stored) || stored <= 0 || stored > latestSeq) {
+    localStorage.setItem(LAST_SEEN_KEY, String(latestSeq)); // first run: baseline, no alert
     return;
   }
-  const arrived = orders.filter((o) => o.id > stored && isPlaced(o));
-  localStorage.setItem(LAST_SEEN_KEY, String(latestOrderId));
+  const arrived = orders.filter((o) => o.boardSeq > stored && isPlaced(o));
+  localStorage.setItem(LAST_SEEN_KEY, String(latestSeq));
   if (!arrived.length) return;
   arrived.forEach((o) => freshIds.add(o.id));
-  beep();
-  if (navigator.vibrate) navigator.vibrate([200, 100, 200]);
+  sound.alert();
   toast(arrived.length === 1 ? `New order ${arrived[0].orderNumber} from ${arrived[0].customerName}` : `${arrived.length} new orders`, 'success', 6000);
   if (view.tab === 'orders' && view.filter !== 'new') toast('Open the New tab to accept it.', 'info');
 }
 
+/** Announces each new failed delivery or code lockout once. */
+function detectDecisions() {
+  const keys = orders.filter(needsDecision).map((o) => `${o.id}:${o.openAttempt?.id || 'locked'}`);
+  if (seenDecisions) {
+    const fresh = orders.filter((o) => needsDecision(o) && !seenDecisions.has(`${o.id}:${o.openAttempt?.id || 'locked'}`));
+    if (fresh.length) {
+      sound.alert();
+      const o = fresh[0];
+      toast(o.openAttempt ? `Order ${o.orderNumber} could not be delivered: ${o.openAttempt.reasonLabel}. Decide what to do.` : `Order ${o.orderNumber}: the rider entered the wrong code too many times.`, 'error', 8000);
+    }
+  }
+  seenDecisions = new Set(keys);
+}
+
 function updateTitle(waiting) {
-  document.title = waiting ? `(${waiting}) New order${waiting > 1 ? 's' : ''} | FreshCut` : PANEL_TITLE;
+  document.title = waiting ? `(${waiting}) New order${waiting > 1 ? 's' : ''} | Chickit` : PANEL_TITLE;
 }
 
 // ---------------- Orders ----------------
@@ -191,10 +161,138 @@ function reasonDialog(order, to) {
   });
 }
 
+/** "Send again" (back to Ready for any rider) or "Cancel and refund". */
+async function resolveAttempt(order, resolution, reason = '') {
+  try {
+    await call(`/api/staff/orders/${order.id}/attempt-resolution`, { method: 'POST', body: { resolution, reason } });
+    toast(resolution === 'retry' ? `Order ${order.orderNumber} is back in Ready for a rider.` : `Order ${order.orderNumber} cancelled.`, 'success');
+    return null;
+  } catch (err) {
+    if (err.status !== 401) toast(err.message, 'error', 5000);
+    return err.message;
+  } finally {
+    await poller?.refresh();
+  }
+}
+
+const isPaidOnline = (order) => order.paymentMethod === 'online' && order.paymentStatus === 'paid';
+
+function cancelAttemptDialog(order) {
+  const textarea = el('textarea', { id: 'reason-input', maxlength: 200, 'aria-describedby': 'reason-help' }, `Could not deliver: ${order.openAttempt.reasonLabel}`);
+  confirmDialog({
+    title: `Cancel order ${order.orderNumber}?`,
+    body: el(
+      'div',
+      {},
+      el('p', { id: 'reason-help' }, isPaidOnline(order) ? `The customer gets a full refund of ${formatINR(order.total)}. They will see this reason on their tracking page.` : 'The customer will see this reason on their tracking page.'),
+      el('label', { for: 'reason-input', class: 'visually-hidden' }, 'Reason'),
+      textarea,
+    ),
+    confirmLabel: isPaidOnline(order) ? 'Cancel and refund' : 'Cancel order',
+    danger: true,
+    onConfirm: () => {
+      const reason = textarea.value.trim();
+      if (reason.length < 3) return 'Give a short reason (at least 3 characters).';
+      return resolveAttempt(order, 'cancel', reason);
+    },
+  });
+}
+
+/** Rider line and any delivery problem the shop has to deal with. */
+function deliveryBlock(order) {
+  const parts = [];
+  if (order.status === 'ready') {
+    const wait = minutesSince(order.updatedAt);
+    const late = Date.now() - order.updatedAt > READY_WAIT_ALERT_MS;
+    parts.push(el('p', { class: `rider-line${late ? ' rider-line--late' : ''}` }, late ? `No rider yet: waiting ${wait} min` : `Waiting for a rider${wait ? ` (${wait} min)` : ''}`));
+  }
+  if (order.rider && order.status === 'out_for_delivery') {
+    parts.push(
+      el(
+        'p',
+        { class: 'rider-line' },
+        el('span', {}, `With ${order.rider.name}`, order.pickedUpAt ? `, picked up ${timeAgo(order.pickedUpAt)}` : ''),
+        el('a', { href: `tel:+91${order.rider.phone}`, 'aria-label': `Call rider ${order.rider.name}` }, 'Call rider'),
+      ),
+    );
+  }
+  if (order.openAttempt) {
+    const a = order.openAttempt;
+    parts.push(
+      el(
+        'div',
+        { class: 'decision', role: 'group', 'aria-label': `Order ${order.orderNumber} could not be delivered` },
+        el('p', { class: 'decision__title' }, `Couldn't deliver: ${a.reasonLabel}`),
+        el('p', { class: 'decision__meta' }, `Reported ${timeAgo(a.createdAt)}${order.rider ? ` by ${order.rider.name}` : ''}.`, a.note ? ` "${a.note}"` : ''),
+        el(
+          'div',
+          { class: 'decision__actions' },
+          el('button', {
+            type: 'button',
+            class: 'btn btn--primary',
+            dataset: { focusKey: `again-${order.id}` },
+            text: 'Send again',
+            onclick: (event) => withBusy(event.currentTarget, () => resolveAttempt(order, 'retry')),
+          }),
+          el('button', {
+            type: 'button',
+            class: 'btn btn--danger-outline',
+            dataset: { focusKey: `cancel-attempt-${order.id}` },
+            text: isPaidOnline(order) ? 'Cancel and refund' : 'Cancel order',
+            onclick: () => cancelAttemptDialog(order),
+          }),
+        ),
+      ),
+    );
+  } else if (order.codeLocked) {
+    parts.push(
+      el(
+        'div',
+        { class: 'decision' },
+        el('p', { class: 'decision__title' }, 'Wrong delivery code 5 times'),
+        el('p', { class: 'decision__meta' }, 'Call the customer. If they have the order, mark it delivered; otherwise cancel it.'),
+      ),
+    );
+  }
+  return parts;
+}
+
+/** Riders finish their own deliveries with the customer's code; the shop can still confirm one after a call. */
+function confirmShopDelivered(order, button) {
+  confirmDialog({
+    title: `Mark ${order.orderNumber} delivered?`,
+    body: `${order.rider.name} normally finishes this with the customer's 4-digit code. Only do this after checking with the customer.`,
+    confirmLabel: 'Mark delivered',
+    onConfirm: () => changeStatus(order, 'delivered', button),
+  });
+}
+
 function orderCard(order) {
   const next = NEXT_ACTION[order.status];
   const actions = [];
-  if (next) {
+  if (order.openAttempt) {
+    // The decision block holds the actions; nothing else to do until the shop decides.
+  } else if (order.status === 'ready') {
+    actions.push(
+      el('button', {
+        type: 'button',
+        class: 'btn btn--outline btn--sm',
+        dataset: { focusKey: `next-${order.id}` },
+        text: next.label,
+        onclick: (event) => withBusy(event.currentTarget, () => changeStatus(order, next.to, event.currentTarget)),
+      }),
+    );
+  } else if (order.status === 'out_for_delivery' && order.rider) {
+    actions.push(
+      el('button', {
+        type: 'button',
+        class: order.codeLocked ? 'btn btn--primary' : 'btn btn--ghost btn--sm',
+        dataset: { focusKey: `next-${order.id}` },
+        text: 'Mark delivered',
+        onclick: (event) => confirmShopDelivered(order, event.currentTarget),
+      }),
+    );
+  } else if (next) {
     actions.push(
       el('button', {
         type: 'button',
@@ -207,13 +305,17 @@ function orderCard(order) {
   }
   if (order.status === 'placed') {
     actions.push(el('button', { type: 'button', class: 'btn btn--danger-outline', dataset: { focusKey: `rej-${order.id}` }, text: 'Reject', onclick: () => reasonDialog(order, 'rejected') }));
-  } else if (next) {
+  } else if (next && !order.openAttempt) {
     actions.push(el('button', { type: 'button', class: 'btn btn--ghost btn--sm', dataset: { focusKey: `can-${order.id}` }, text: 'Cancel order', onclick: () => reasonDialog(order, 'cancelled') }));
   }
+  actions.push(receiptButton(ROLE, order, { onExpired, className: 'btn btn--ghost btn--sm' }));
   const phoneHref = `tel:+91${order.phone}`;
   return el(
     'article',
-    { class: `order-card order-card--${order.status}${freshIds.has(order.id) ? ' is-fresh' : ''}`, 'aria-labelledby': `o-${order.id}` },
+    {
+      class: `order-card order-card--${order.status}${freshIds.has(order.id) ? ' is-fresh' : ''}${needsDecision(order) ? ' order-card--decide' : ''}`,
+      'aria-labelledby': `o-${order.id}`,
+    },
     el(
       'header',
       { class: 'order-card__head' },
@@ -246,18 +348,21 @@ function orderCard(order) {
         'tfoot',
         {},
         order.deliveryFee ? el('tr', {}, el('td', { colspan: 3 }, 'Delivery'), el('td', {}, formatINR(order.deliveryFee))) : null,
-        el('tr', { class: 'grand' }, el('td', { colspan: 3 }, `Total (${PAYMENT_LABELS[order.paymentMethod]})`), el('td', {}, formatINR(order.total))),
+        el('tr', { class: 'grand' }, el('td', { colspan: 3 }, `Total (${paymentSummary(order)})`), el('td', {}, formatINR(order.total))),
       ),
     ),
     order.statusReason ? el('p', { class: 'notice notice--warn' }, `Reason: ${order.statusReason}`) : null,
-    actions.length ? el('div', { class: 'order-card__actions' }, actions) : null,
+    order.status === 'delivered' && order.rider ? el('p', { class: 'rider-line' }, `Delivered by ${order.rider.name}`) : null,
+    deliveryBlock(order),
+    el('div', { class: 'order-card__actions' }, actions),
   );
 }
 
 function renderOrders() {
   const panel = $('#staff-panel');
   if (!panel || view.tab !== 'orders') return;
-  const signature = JSON.stringify([view.filter, orders, [...freshIds]]);
+  // The minute is part of the signature so waiting times stay current.
+  const signature = JSON.stringify([view.filter, orders, [...freshIds], Math.floor(Date.now() / 60000)]);
   if (signature === lastRendered && panel.dataset.view === 'orders') return;
   lastRendered = signature;
   panel.dataset.view = 'orders';
@@ -265,12 +370,15 @@ function renderOrders() {
   const counts = Object.fromEntries(FILTERS.map((f) => [f.id, orders.filter(f.match).length]));
   const filter = FILTERS.find((f) => f.id === view.filter);
   const list = orders.filter(filter.match);
-  if (view.filter === 'progress') list.sort((a, b) => a.createdAt - b.createdAt); // oldest first: cut in order
-  tabs.badge('orders', counts.new);
+  // Oldest first (cut in order), with deliveries waiting for a decision on top.
+  if (view.filter === 'progress') list.sort((a, b) => needsDecision(b) - needsDecision(a) || a.createdAt - b.createdAt);
+  const deciding = orders.filter(needsDecision).length;
+  tabs.badge('orders', counts.new + deciding);
 
   preserveFocus(panel, () =>
     panel.replaceChildren(
-      el(
+      ...[
+        el(
         'div',
         { class: 'segmented', role: 'group', 'aria-label': 'Show orders' },
         FILTERS.map((f) =>
@@ -286,9 +394,21 @@ function renderOrders() {
           }, `${f.label} (${counts[f.id]})`),
         ),
       ),
+      deciding && view.filter !== 'progress'
+        ? el('button', {
+            type: 'button',
+            class: 'decide-banner',
+            dataset: { focusKey: 'decide-banner' },
+            onclick: () => {
+              view.filter = 'progress';
+              renderOrders();
+            },
+          }, `${deciding} ${deciding === 1 ? 'delivery needs' : 'deliveries need'} your decision. Show`)
+        : null,
       list.length
         ? el('div', { class: 'order-list' }, list.map(orderCard))
         : el('p', { class: 'empty-state' }, filter.empty),
+      ].filter(Boolean), // replaceChildren would print an empty slot as "null"
     ),
   );
 }
@@ -384,9 +504,9 @@ export async function startButcher(message = '') {
     await renderLogin(ROLE, { message });
     awaitingLogin = false;
     if (!active) return;
-    unlockAudio(); // the login click counts as the user gesture
+    sound.unlock(); // the login click counts as the user gesture
   }
-  setStaffBar(ROLE, [soundButton(), logoutButton(ROLE, () => { stopButcher(); startButcher(); })]);
+  setStaffBar(ROLE, [sound.button(), logoutButton(ROLE, () => { stopButcher(); startButcher(); })]);
   tabs = tabBar([{ id: 'orders', label: 'Orders' }, { id: 'stock', label: 'Today\'s stock' }], selectTab);
   $('#staff-root').replaceChildren(
     tabs.node,
@@ -395,17 +515,18 @@ export async function startButcher(message = '') {
   tabs.select(view.tab);
 
   // Clicking anywhere unlocks audio if the browser blocked it after a refresh.
-  document.addEventListener('pointerdown', unlockAudio, { once: true });
+  document.addEventListener('pointerdown', sound.unlock, { once: true });
 
   poller = createPoller(
     async () => {
       const data = await call('/api/staff/orders');
       orders = data.orders;
-      detectNewOrders(data.latestOrderId);
+      detectNewOrders(data.latestSeq);
+      detectDecisions();
       const waiting = orders.filter(isPlaced).length;
       updateTitle(waiting);
       renderOrders();
-      tabs.badge('orders', waiting); // also while the stock tab is open
+      tabs.badge('orders', waiting + orders.filter(needsDecision).length); // also while the stock tab is open
     },
     { interval: 5000, onStatus: (s) => s !== 'unauthorized' && setConnectionBanner(s) },
   );
@@ -419,7 +540,8 @@ export function stopButcher() {
   orders = [];
   lastRendered = '';
   freshIds = new Set();
+  seenDecisions = null;
   setConnectionBanner('online');
-  document.removeEventListener('pointerdown', unlockAudio);
+  document.removeEventListener('pointerdown', sound.unlock);
   document.title = PANEL_TITLE; // drop the "(n) New orders" prefix
 }

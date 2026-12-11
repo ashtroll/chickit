@@ -104,6 +104,230 @@ const MIGRATIONS = [
       );
     `,
   },
+  {
+    version: 2,
+    name: 'customers, marketing consent and phone verification',
+    sql: `
+      -- One row per phone number: the customer record behind every order.
+      CREATE TABLE customers (
+        id                  INTEGER PRIMARY KEY,
+        phone               TEXT    NOT NULL UNIQUE,
+        name                TEXT    NOT NULL,
+        phone_verified_at   INTEGER,
+        marketing_consent   INTEGER NOT NULL DEFAULT 0 CHECK (marketing_consent IN (0, 1)),
+        consent_updated_at  INTEGER,
+        first_order_at      INTEGER NOT NULL,
+        last_order_at       INTEGER NOT NULL,
+        created_at          INTEGER NOT NULL,
+        updated_at          INTEGER NOT NULL
+      );
+      CREATE INDEX idx_customers_last_order ON customers (last_order_at);
+      CREATE INDEX idx_customers_consent ON customers (marketing_consent, last_order_at);
+
+      -- Proof of consent (DPDP Act 2023): every grant and withdrawal, with its source.
+      CREATE TABLE consent_events (
+        id           INTEGER PRIMARY KEY,
+        customer_id  INTEGER NOT NULL REFERENCES customers (id) ON DELETE CASCADE,
+        granted      INTEGER NOT NULL CHECK (granted IN (0, 1)),
+        source       TEXT    NOT NULL CHECK (source IN ('checkout', 'tracking_page', 'admin')),
+        created_at   INTEGER NOT NULL
+      );
+      CREATE INDEX idx_consent_events_customer ON consent_events (customer_id, created_at);
+
+      ALTER TABLE orders ADD COLUMN customer_id INTEGER REFERENCES customers (id);
+      ALTER TABLE orders ADD COLUMN phone_verified INTEGER NOT NULL DEFAULT 0 CHECK (phone_verified IN (0, 1));
+      CREATE INDEX idx_orders_customer ON orders (customer_id, created_at);
+
+      -- Existing orders: one customer per phone, named as on their latest order.
+      INSERT INTO customers (phone, name, first_order_at, last_order_at, created_at, updated_at)
+        SELECT o.phone,
+               (SELECT o2.customer_name FROM orders o2 WHERE o2.phone = o.phone ORDER BY o2.created_at DESC, o2.id DESC LIMIT 1),
+               MIN(o.created_at), MAX(o.created_at), MIN(o.created_at), MAX(o.created_at)
+          FROM orders o GROUP BY o.phone;
+      UPDATE orders SET customer_id = (SELECT c.id FROM customers c WHERE c.phone = orders.phone);
+
+      -- One-time codes. Only an HMAC of the code is stored.
+      CREATE TABLE otp_challenges (
+        id           TEXT    PRIMARY KEY,
+        phone        TEXT    NOT NULL,
+        code_hash    TEXT    NOT NULL,
+        attempts     INTEGER NOT NULL DEFAULT 0,
+        created_at   INTEGER NOT NULL,
+        expires_at   INTEGER NOT NULL,
+        verified_at  INTEGER
+      );
+      CREATE INDEX idx_otp_phone_created ON otp_challenges (phone, created_at);
+      CREATE INDEX idx_otp_created ON otp_challenges (created_at);
+
+      -- Proof that a phone was verified, valid for a short time (hash of a random token).
+      CREATE TABLE phone_verifications (
+        token_hash  TEXT    PRIMARY KEY,
+        phone       TEXT    NOT NULL,
+        created_at  INTEGER NOT NULL,
+        expires_at  INTEGER NOT NULL
+      );
+      CREATE INDEX idx_phone_verifications_expires ON phone_verifications (expires_at);
+    `,
+  },
+  {
+    version: 3,
+    name: 'online payments',
+    foreignKeysOff: true,
+    sql: `
+      -- Rebuild orders to allow payment_method 'online' (SQLite cannot alter a
+      -- CHECK constraint), adding payment_status and board_seq.
+      CREATE TABLE orders_new (
+        id                   INTEGER PRIMARY KEY,
+        order_number         TEXT    NOT NULL UNIQUE,
+        tracking_salt        TEXT    NOT NULL,
+        idempotency_key      TEXT    NOT NULL UNIQUE,
+        request_fingerprint  TEXT    NOT NULL,
+        customer_name        TEXT    NOT NULL,
+        phone                TEXT    NOT NULL,
+        address              TEXT    NOT NULL,
+        landmark             TEXT    NOT NULL DEFAULT '',
+        pincode              TEXT    NOT NULL DEFAULT '',
+        notes                TEXT    NOT NULL DEFAULT '',
+        payment_method       TEXT    NOT NULL CHECK (payment_method IN ('cod', 'upi_on_delivery', 'online')),
+        status               TEXT    NOT NULL DEFAULT 'placed' CHECK (status IN
+                               ('placed','accepted','preparing','ready','out_for_delivery','delivered','rejected','cancelled')),
+        status_reason        TEXT    NOT NULL DEFAULT '',
+        subtotal_paise       INTEGER NOT NULL CHECK (subtotal_paise >= 0),
+        delivery_fee_paise   INTEGER NOT NULL DEFAULT 0 CHECK (delivery_fee_paise >= 0),
+        total_paise          INTEGER NOT NULL CHECK (total_paise >= 0),
+        created_at           INTEGER NOT NULL,
+        updated_at           INTEGER NOT NULL,
+        delivered_at         INTEGER,
+        closed_at            INTEGER,
+        customer_id          INTEGER REFERENCES customers (id),
+        phone_verified       INTEGER NOT NULL DEFAULT 0 CHECK (phone_verified IN (0, 1)),
+        -- not_required: pay on delivery. pending: waiting for online payment (hidden from staff).
+        -- expired: never paid, auto-cancelled. refund_*: paid, then rejected or cancelled.
+        payment_status       TEXT    NOT NULL DEFAULT 'not_required' CHECK (payment_status IN
+                               ('not_required','pending','paid','expired','refund_pending','refunded','refund_failed')),
+        -- Order in which orders reached the shop (on payment, for online orders).
+        -- The butcher panel uses it to announce new orders.
+        board_seq            INTEGER UNIQUE
+      );
+      INSERT INTO orders_new
+        SELECT id, order_number, tracking_salt, idempotency_key, request_fingerprint, customer_name, phone, address,
+               landmark, pincode, notes, payment_method, status, status_reason, subtotal_paise, delivery_fee_paise,
+               total_paise, created_at, updated_at, delivered_at, closed_at, customer_id, phone_verified,
+               'not_required', id
+          FROM orders;
+      DROP TABLE orders;
+      ALTER TABLE orders_new RENAME TO orders;
+      CREATE INDEX idx_orders_status_created ON orders (status, created_at);
+      CREATE INDEX idx_orders_created ON orders (created_at);
+      CREATE INDEX idx_orders_delivered ON orders (delivered_at) WHERE delivered_at IS NOT NULL;
+      CREATE INDEX idx_orders_phone ON orders (phone);
+      CREATE INDEX idx_orders_customer ON orders (customer_id, created_at);
+      CREATE INDEX idx_orders_payment ON orders (payment_status, created_at);
+
+      -- One online payment per order (the gateway's order, payment and refund ids).
+      CREATE TABLE payments (
+        id                   INTEGER PRIMARY KEY,
+        order_id             INTEGER NOT NULL UNIQUE REFERENCES orders (id) ON DELETE CASCADE,
+        gateway              TEXT    NOT NULL CHECK (gateway IN ('razorpay', 'simulator')),
+        gateway_order_id     TEXT    NOT NULL UNIQUE,
+        gateway_payment_id   TEXT    UNIQUE,
+        amount_paise         INTEGER NOT NULL CHECK (amount_paise > 0),
+        status               TEXT    NOT NULL DEFAULT 'created' CHECK (status IN ('created', 'paid')),
+        paid_at              INTEGER,
+        last_error           TEXT    NOT NULL DEFAULT '',
+        refund_id            TEXT,
+        refund_status        TEXT    CHECK (refund_status IN ('pending', 'processed', 'failed')),
+        refund_error         TEXT    NOT NULL DEFAULT '',
+        refunded_at          INTEGER,
+        created_at           INTEGER NOT NULL,
+        updated_at           INTEGER NOT NULL
+      );
+    `,
+  },
+  {
+    version: 4,
+    name: 'riders and delivery',
+    foreignKeysOff: true,
+    sql: `
+      -- One login per rider. Only a scrypt hash of the password is stored.
+      CREATE TABLE riders (
+        id             INTEGER PRIMARY KEY,
+        name           TEXT    NOT NULL,
+        phone          TEXT    NOT NULL UNIQUE,
+        password_hash  TEXT    NOT NULL,
+        is_active      INTEGER NOT NULL DEFAULT 1 CHECK (is_active IN (0, 1)),
+        on_duty        INTEGER NOT NULL DEFAULT 0 CHECK (on_duty IN (0, 1)),
+        created_at     INTEGER NOT NULL,
+        updated_at     INTEGER NOT NULL
+      );
+
+      -- Rebuild staff_sessions to allow the 'rider' role (SQLite cannot alter a
+      -- CHECK constraint); a rider session belongs to exactly one rider.
+      CREATE TABLE staff_sessions_new (
+        id            INTEGER PRIMARY KEY,
+        token_hash    TEXT    NOT NULL UNIQUE,
+        role          TEXT    NOT NULL CHECK (role IN ('butcher', 'admin', 'rider')),
+        rider_id      INTEGER REFERENCES riders (id) ON DELETE CASCADE,
+        created_at    INTEGER NOT NULL,
+        expires_at    INTEGER NOT NULL,
+        last_seen_at  INTEGER NOT NULL,
+        CHECK ((role = 'rider') = (rider_id IS NOT NULL))
+      );
+      INSERT INTO staff_sessions_new (id, token_hash, role, rider_id, created_at, expires_at, last_seen_at)
+        SELECT id, token_hash, role, NULL, created_at, expires_at, last_seen_at FROM staff_sessions;
+      DROP TABLE staff_sessions;
+      ALTER TABLE staff_sessions_new RENAME TO staff_sessions;
+      CREATE INDEX idx_staff_sessions_expires ON staff_sessions (expires_at);
+      CREATE INDEX idx_staff_sessions_rider ON staff_sessions (rider_id) WHERE rider_id IS NOT NULL;
+
+      -- Rebuild order_status_history to allow actor_role 'rider' and record which rider.
+      CREATE TABLE order_status_history_new (
+        id           INTEGER PRIMARY KEY,
+        order_id     INTEGER NOT NULL REFERENCES orders (id) ON DELETE CASCADE,
+        from_status  TEXT,
+        to_status    TEXT    NOT NULL,
+        reason       TEXT    NOT NULL DEFAULT '',
+        actor_role   TEXT    NOT NULL CHECK (actor_role IN ('customer', 'butcher', 'admin', 'rider')),
+        session_id   INTEGER,
+        rider_id     INTEGER REFERENCES riders (id),
+        created_at   INTEGER NOT NULL
+      );
+      INSERT INTO order_status_history_new (id, order_id, from_status, to_status, reason, actor_role, session_id, rider_id, created_at)
+        SELECT id, order_id, from_status, to_status, reason, actor_role, session_id, NULL, created_at FROM order_status_history;
+      DROP TABLE order_status_history;
+      ALTER TABLE order_status_history_new RENAME TO order_status_history;
+      CREATE INDEX idx_status_history_order ON order_status_history (order_id, created_at);
+
+      -- Delivery: who has the order, since when, the customer's 4-digit code
+      -- (wrong entries are counted for the lockout) and the exact map pin.
+      ALTER TABLE orders ADD COLUMN rider_id INTEGER REFERENCES riders (id);
+      ALTER TABLE orders ADD COLUMN picked_up_at INTEGER;
+      ALTER TABLE orders ADD COLUMN delivery_code TEXT NOT NULL DEFAULT '';
+      ALTER TABLE orders ADD COLUMN code_attempts INTEGER NOT NULL DEFAULT 0;
+      ALTER TABLE orders ADD COLUMN location_lat REAL;
+      ALTER TABLE orders ADD COLUMN location_lng REAL;
+      ALTER TABLE orders ADD COLUMN location_accuracy_m INTEGER;
+      UPDATE orders SET delivery_code = printf('%04d', abs(random()) % 10000);
+      CREATE INDEX idx_orders_rider ON orders (rider_id, status) WHERE rider_id IS NOT NULL;
+
+      -- A rider's "couldn't deliver" report; the shop resolves it.
+      CREATE TABLE delivery_attempts (
+        id           INTEGER PRIMARY KEY,
+        order_id     INTEGER NOT NULL REFERENCES orders (id) ON DELETE CASCADE,
+        rider_id     INTEGER NOT NULL REFERENCES riders (id),
+        reason       TEXT    NOT NULL CHECK (reason IN
+                       ('not_answering', 'wrong_address', 'refused', 'come_later', 'other')),
+        note         TEXT    NOT NULL DEFAULT '',
+        created_at   INTEGER NOT NULL,
+        resolved_at  INTEGER,
+        resolution   TEXT    CHECK (resolution IN ('retry', 'cancelled', 'delivered')),
+        CHECK ((resolved_at IS NULL) = (resolution IS NULL))
+      );
+      CREATE INDEX idx_attempts_order ON delivery_attempts (order_id, created_at);
+      CREATE INDEX idx_attempts_rider ON delivery_attempts (rider_id, created_at);
+      CREATE UNIQUE INDEX idx_attempts_one_open ON delivery_attempts (order_id) WHERE resolved_at IS NULL;
+    `,
+  },
 ];
 
 function runMigrations(db, logger) {
@@ -116,10 +340,21 @@ function runMigrations(db, logger) {
   const record = db.prepare('INSERT INTO schema_migrations (version, name, applied_at) VALUES (?, ?, ?)');
   for (const migration of MIGRATIONS) {
     if (applied.has(migration.version)) continue;
-    db.transaction(() => {
-      db.exec(migration.sql);
-      record.run(migration.version, migration.name, Date.now());
-    })();
+    // Rebuilding a table (SQLite's way to change a CHECK constraint) needs
+    // foreign keys off; the pragma cannot change inside a transaction.
+    if (migration.foreignKeysOff) db.pragma('foreign_keys = OFF');
+    try {
+      db.transaction(() => {
+        db.exec(migration.sql);
+        if (migration.foreignKeysOff) {
+          const broken = db.pragma('foreign_key_check');
+          if (broken.length) throw new Error(`Migration ${migration.version} broke ${broken.length} foreign key reference(s)`);
+        }
+        record.run(migration.version, migration.name, Date.now());
+      })();
+    } finally {
+      if (migration.foreignKeysOff) db.pragma('foreign_keys = ON');
+    }
     logger?.info('migration applied', { version: migration.version, name: migration.name });
   }
 }

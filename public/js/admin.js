@@ -1,6 +1,7 @@
-// Admin panel (#admin): sales overview, searchable order history and product management.
-import { el, $, formatINR, formatKg, formatDateTime, createPoller, toast, confirmDialog, withBusy, showFieldErrors, PAYMENT_LABELS } from './lib.js';
-import { getToken, staffApi, renderLogin, setStaffBar, logoutButton, tabBar, statusBadge, setConnectionBanner, STATUS_LABEL } from './staff-common.js';
+// Admin panel (#admin): sales overview, searchable order history, customers,
+// riders and product management.
+import { el, $, formatINR, formatKg, formatDateTime, createPoller, toast, confirmDialog, withBusy, showFieldErrors, paymentSummary } from './lib.js';
+import { getToken, staffApi, renderLogin, setStaffBar, logoutButton, tabBar, statusBadge, setConnectionBanner, receiptButton, downloadFile, STATUS_LABEL } from './staff-common.js';
 
 const ROLE = 'admin';
 const MAX_IMAGE_BYTES = 5 * 1024 * 1024;
@@ -13,6 +14,9 @@ let tabs = null;
 let dashPoller = null;
 let currentTab = 'overview';
 const orderQuery = { q: '', status: '', from: '', to: '', page: 1 };
+const customerQuery = { q: '', consent: '', product: '', minOrders: '', activeDays: '', inactiveDays: '', page: 1 };
+const riderQuery = { from: '', to: '' };
+let productOptions = [];
 let searchTimer = null;
 let products = [];
 
@@ -126,6 +130,34 @@ async function loadOrders() {
   }
 }
 
+/** Payment method, gateway reference and, for a failed refund, a retry button. */
+function paymentCell(o) {
+  const retry =
+    o.paymentStatus === 'refund_failed'
+      ? el('button', {
+          type: 'button',
+          class: 'btn btn--outline btn--sm',
+          text: 'Retry refund',
+          onclick: (event) =>
+            withBusy(event.currentTarget, async () => {
+              try {
+                const updated = await call(`/api/admin/orders/${o.id}/refund`, { method: 'POST' });
+                toast(updated.paymentStatus === 'refund_failed' ? `Refund failed again: ${updated.payment?.refundError || 'see logs'}` : 'Refund started.', updated.paymentStatus === 'refund_failed' ? 'error' : 'success', 6000);
+                loadOrders();
+              } catch (err) {
+                if (err.status !== 401) toast(err.message, 'error', 6000);
+              }
+            }),
+        })
+      : null;
+  return [
+    paymentSummary(o),
+    o.payment?.paymentId ? el('p', { class: 'cell-note' }, o.payment.paymentId) : null,
+    o.payment?.refundError && o.paymentStatus === 'refund_failed' ? el('p', { class: 'cell-note' }, o.payment.refundError) : null,
+    retry,
+  ];
+}
+
 function renderOrderTable(host, data) {
   if (!data.orders.length) {
     host.replaceChildren(el('p', { class: 'empty-state' }, 'No orders match these filters.'));
@@ -142,8 +174,15 @@ function renderOrderTable(host, data) {
       el('td', { class: 'addr' }, o.address, o.landmark ? ` (near ${o.landmark})` : ''),
       el('td', {}, el('ul', { class: 'cell-list' }, o.items.map((i) => el('li', {}, `${i.name}: ${formatKg(i.quantityKg)}`)))),
       el('td', { class: 'num nowrap' }, formatINR(o.total)),
-      el('td', {}, PAYMENT_LABELS[o.paymentMethod]),
-      el('td', {}, statusBadge(o.status), o.statusReason ? el('p', { class: 'cell-note' }, o.statusReason) : null),
+      el('td', {}, paymentCell(o)),
+      el(
+        'td',
+        {},
+        statusBadge(o.status),
+        o.statusReason ? el('p', { class: 'cell-note' }, o.statusReason) : null,
+        o.rider ? el('p', { class: 'cell-note' }, `${o.status === 'delivered' ? 'Delivered by' : 'Rider:'} ${o.rider.name}`) : null,
+      ),
+      el('td', {}, receiptButton(ROLE, o, { onExpired })),
     ),
   );
   const pager = el(
@@ -181,7 +220,7 @@ function renderOrderTable(host, data) {
         el(
           'thead',
           {},
-          el('tr', {}, ['Order', 'Date', 'Customer', 'Phone', 'Address', 'Items', 'Total', 'Payment', 'Status'].map((h) => el('th', { scope: 'col' }, h))),
+          el('tr', {}, ['Order', 'Date', 'Customer', 'Phone', 'Address', 'Items', 'Total', 'Payment', 'Status', 'Receipt'].map((h) => el('th', { scope: 'col' }, h))),
         ),
         el('tbody', {}, rows),
       ),
@@ -382,6 +421,437 @@ async function renderProductsTab() {
   );
 }
 
+// ---------------- Customers ----------------
+const CUSTOMER_FILTER_KEYS = ['q', 'consent', 'product', 'minOrders', 'activeDays', 'inactiveDays'];
+
+function customerParams(extra = {}) {
+  const params = new URLSearchParams(extra);
+  for (const k of CUSTOMER_FILTER_KEYS) if (customerQuery[k]) params.set(k, customerQuery[k]);
+  return params;
+}
+
+function customerFilters() {
+  const field = (id, label, control) => el('div', { class: 'field' }, el('label', { for: id }, label), control);
+  const search = el('input', { id: 'cf-q', type: 'search', value: customerQuery.q, placeholder: 'Name or phone', maxlength: 80 });
+  search.addEventListener('input', () => {
+    clearTimeout(searchTimer);
+    searchTimer = setTimeout(() => {
+      customerQuery.q = search.value.trim();
+      customerQuery.page = 1;
+      loadCustomers();
+    }, 300);
+  });
+  const consent = el(
+    'select',
+    { id: 'cf-consent' },
+    el('option', { value: '' }, 'Everyone'),
+    el('option', { value: 'yes' }, 'Opted in to offers'),
+    el('option', { value: 'no' }, 'Not opted in'),
+  );
+  const product = el(
+    'select',
+    { id: 'cf-product' },
+    el('option', { value: '' }, 'Any product'),
+    productOptions.map((name) => el('option', { value: name }, name)),
+  );
+  const minOrders = el(
+    'select',
+    { id: 'cf-min' },
+    [['', 'Any'], ['2', '2 or more'], ['3', '3 or more'], ['5', '5 or more'], ['10', '10 or more']].map(([v, l]) => el('option', { value: v }, l)),
+  );
+  const recency = el(
+    'select',
+    { id: 'cf-recency' },
+    [
+      ['', 'Any time'],
+      ['active:7', 'Ordered in last 7 days'],
+      ['active:30', 'Ordered in last 30 days'],
+      ['inactive:30', 'No order for 30+ days'],
+      ['inactive:60', 'No order for 60+ days'],
+    ].map(([v, l]) => el('option', { value: v }, l)),
+  );
+  consent.value = customerQuery.consent;
+  product.value = customerQuery.product;
+  minOrders.value = customerQuery.minOrders;
+  recency.value = customerQuery.activeDays ? `active:${customerQuery.activeDays}` : customerQuery.inactiveDays ? `inactive:${customerQuery.inactiveDays}` : '';
+  const onChange = () => {
+    const [kind, days] = recency.value.split(':');
+    Object.assign(customerQuery, {
+      consent: consent.value,
+      product: product.value,
+      minOrders: minOrders.value,
+      activeDays: kind === 'active' ? days : '',
+      inactiveDays: kind === 'inactive' ? days : '',
+      page: 1,
+    });
+    loadCustomers();
+  };
+  [consent, product, minOrders, recency].forEach((n) => n.addEventListener('change', onChange));
+  return el(
+    'div',
+    { class: 'filters' },
+    el('div', { class: 'field filters__search' }, el('label', { for: 'cf-q' }, 'Search'), search),
+    field('cf-consent', 'Offers', consent),
+    field('cf-product', 'Bought', product),
+    field('cf-min', 'Orders', minOrders),
+    field('cf-recency', 'Last order', recency),
+  );
+}
+
+function exportButtons() {
+  const button = (label, format, hint) =>
+    el('button', {
+      type: 'button',
+      class: 'btn btn--outline btn--sm',
+      text: label,
+      title: hint,
+      onclick: (event) =>
+        withBusy(event.currentTarget, () =>
+          downloadFile(ROLE, `/api/admin/customers/export?${customerParams({ format })}`, { fallbackName: `customers-${format}.csv`, onExpired }),
+        ),
+    });
+  return el(
+    'div',
+    { class: 'export-bar' },
+    el('p', { class: 'export-bar__note' }, 'Exports use the filters above and include only customers who opted in to offers.'),
+    el(
+      'div',
+      { class: 'export-bar__buttons' },
+      button('Export for Meta ads', 'meta', 'Facebook / Instagram Custom Audience file'),
+      button('Export for Google Ads', 'google', 'Google Ads Customer Match file'),
+      button('Export full list (Excel)', 'full', 'Names, phones, orders, spend and products bought'),
+    ),
+  );
+}
+
+async function withdrawConsent(customer) {
+  const ok = await confirmDialog({
+    title: `Stop offers for ${customer.name}?`,
+    body: 'Use this when the customer asks you to stop sending offers. Only the customer can opt in again, from their order page or at checkout.',
+    confirmLabel: 'Stop offers',
+    danger: true,
+    onConfirm: async () => {
+      try {
+        await call(`/api/admin/customers/${customer.id}/withdraw-consent`, { method: 'POST' });
+        return null;
+      } catch (err) {
+        return err.message;
+      }
+    },
+  });
+  if (ok) {
+    toast(`${customer.name} will not get offers.`, 'success');
+    loadCustomers();
+  }
+}
+
+function renderCustomerTable(host, data) {
+  const summary = el(
+    'p',
+    { class: 'panel-lede' },
+    `${data.total} customer${data.total === 1 ? '' : 's'} match. ${data.consentingCustomers} customer${data.consentingCustomers === 1 ? ' has' : 's have'} opted in to offers in total.`,
+  );
+  if (!data.customers.length) {
+    host.replaceChildren(summary, el('p', { class: 'empty-state' }, 'No customers match these filters.'));
+    return;
+  }
+  const rows = data.customers.map((c) =>
+    el(
+      'tr',
+      {},
+      el('th', { scope: 'row' }, c.name, c.phoneVerified ? el('span', { class: 'cell-note' }, ' (verified)') : null),
+      el('td', { class: 'nowrap' }, el('a', { href: `tel:+91${c.phone}` }, c.phone)),
+      el('td', { class: 'num' }, String(c.orders)),
+      el('td', { class: 'num nowrap' }, formatINR(c.spent)),
+      el('td', { class: 'nowrap' }, formatDateTime(c.lastOrderAt)),
+      el(
+        'td',
+        {},
+        c.products.length
+          ? el('ul', { class: 'cell-list' }, c.products.map((p) => el('li', {}, `${p.name}: ${formatKg(p.quantityKg)}`)))
+          : el('span', { class: 'cell-note' }, 'None delivered or open'),
+      ),
+      el(
+        'td',
+        {},
+        c.marketingConsent
+          ? [
+              el('span', { class: 'badge badge--delivered' }, 'Opted in'),
+              el('button', { type: 'button', class: 'link-btn', text: 'Stop offers', onclick: () => withdrawConsent(c) }),
+            ]
+          : el('span', { class: 'badge' }, 'No'),
+      ),
+    ),
+  );
+  const pager = el(
+    'nav',
+    { class: 'pager', 'aria-label': 'Customer pages' },
+    el('button', {
+      type: 'button',
+      class: 'btn btn--outline btn--sm',
+      disabled: data.page <= 1,
+      text: 'Previous',
+      onclick: () => {
+        customerQuery.page -= 1;
+        loadCustomers();
+      },
+    }),
+    el('p', {}, `Page ${data.page} of ${data.pages}`),
+    el('button', {
+      type: 'button',
+      class: 'btn btn--outline btn--sm',
+      disabled: data.page >= data.pages,
+      text: 'Next',
+      onclick: () => {
+        customerQuery.page += 1;
+        loadCustomers();
+      },
+    }),
+  );
+  host.replaceChildren(
+    summary,
+    el(
+      'div',
+      { class: 'table-scroll', tabindex: '0', role: 'region', 'aria-label': 'Customers table, scrolls sideways' },
+      el(
+        'table',
+        { class: 'data-table' },
+        el('thead', {}, el('tr', {}, ['Customer', 'Phone', 'Orders', 'Spent', 'Last order', 'Bought', 'Offers'].map((h) => el('th', { scope: 'col' }, h)))),
+        el('tbody', {}, rows),
+      ),
+    ),
+    pager,
+  );
+}
+
+async function loadCustomers() {
+  const results = $('#customer-results');
+  if (!results) return;
+  results.setAttribute('aria-busy', 'true');
+  try {
+    const data = await call(`/api/admin/customers?${customerParams({ page: String(customerQuery.page), pageSize: '25' })}`);
+    if (currentTab !== 'customers') return;
+    const firstLoad = !productOptions.length && data.productOptions.length;
+    productOptions = data.productOptions;
+    if (firstLoad) $('#customer-filters')?.replaceChildren(customerFilters());
+    renderCustomerTable(results, data);
+  } catch (err) {
+    if (err.status !== 401) results.replaceChildren(el('p', { class: 'notice notice--error' }, err.message));
+  } finally {
+    results.removeAttribute('aria-busy');
+  }
+}
+
+function renderCustomersTab() {
+  panel().replaceChildren(
+    el('h2', { class: 'panel-title' }, 'Customers'),
+    el(
+      'p',
+      { class: 'panel-lede' },
+      'Everyone who has ordered, with what they bought. Spend counts delivered orders; rejected and cancelled orders are left out.',
+    ),
+    el('div', { id: 'customer-filters' }, customerFilters()),
+    exportButtons(),
+    el('div', { id: 'customer-results', 'aria-live': 'polite' }),
+  );
+  loadCustomers();
+}
+
+// ---------------- Riders ----------------
+function textField(id, name, label, attrs = {}, hint = '') {
+  return el(
+    'div',
+    { class: 'field' },
+    el('label', { for: id }, label),
+    el('input', { id, name, 'aria-describedby': `${id}-error${hint ? ` ${id}-hint` : ''}`, ...attrs }),
+    hint ? el('p', { class: 'field__hint', id: `${id}-hint` }, hint) : null,
+    el('p', { class: 'field__error', id: `${id}-error` }),
+  );
+}
+
+function riderForm() {
+  const alertBox = el('p', { class: 'form-alert', role: 'alert', hidden: true });
+  const submit = el('button', { type: 'submit', class: 'btn btn--primary' }, 'Add rider');
+  const form = el(
+    'form',
+    { class: 'rider-form', novalidate: true, 'aria-labelledby': 'rider-form-title' },
+    el('h3', { class: 'panel-subtitle', id: 'rider-form-title' }, 'Add a rider'),
+    alertBox,
+    el(
+      'div',
+      { class: 'rider-form__grid' },
+      textField('r-name', 'name', 'Name', { maxlength: 60, autocomplete: 'off', required: true }),
+      textField('r-phone', 'phone', 'Phone number', { type: 'tel', inputmode: 'numeric', maxlength: 17, autocomplete: 'off', required: true }),
+      textField('r-password', 'password', 'Password', { maxlength: 200, autocomplete: 'off', spellcheck: 'false', required: true }, 'At least 8 characters. Give it to the rider.'),
+      submit,
+    ),
+  );
+  form.addEventListener('submit', async (event) => {
+    event.preventDefault();
+    alertBox.hidden = true;
+    const body = Object.fromEntries(new FormData(form));
+    await withBusy(submit, async () => {
+      try {
+        const rider = await call('/api/admin/riders', { method: 'POST', body });
+        toast(`${rider.name} can now log in at /#rider with their phone number.`, 'success', 6000);
+        form.reset();
+        showFieldErrors(form, {}, 'r-');
+        loadRiders();
+      } catch (err) {
+        if (err.status === 401) return;
+        const first = showFieldErrors(form, err.details || {}, 'r-');
+        alertBox.textContent = err.message;
+        alertBox.hidden = false;
+        first?.focus();
+      }
+    });
+  });
+  return form;
+}
+
+function riderRangeFilters() {
+  const today = istToday();
+  if (!riderQuery.from) riderQuery.from = today;
+  if (!riderQuery.to) riderQuery.to = today;
+  const from = el('input', { id: 'rf-from', type: 'date', value: riderQuery.from, max: today });
+  const to = el('input', { id: 'rf-to', type: 'date', value: riderQuery.to, max: today });
+  const apply = () => {
+    riderQuery.from = from.value || today;
+    riderQuery.to = to.value || today;
+    loadRiders();
+  };
+  from.addEventListener('change', apply);
+  to.addEventListener('change', apply);
+  const quick = (label, days) =>
+    el('button', {
+      type: 'button',
+      class: 'btn btn--outline btn--sm',
+      text: label,
+      onclick: () => {
+        from.value = istToday(-days);
+        to.value = today;
+        apply();
+      },
+    });
+  return el(
+    'div',
+    { class: 'filters' },
+    el('div', { class: 'field' }, el('label', { for: 'rf-from' }, 'From'), from),
+    el('div', { class: 'field' }, el('label', { for: 'rf-to' }, 'To'), to),
+    el('div', { class: 'filters__quick' }, quick('Today', 0), quick('Last 7 days', 6), quick('Last 30 days', 29)),
+  );
+}
+
+async function updateRider(rider, body, done) {
+  try {
+    await call(`/api/admin/riders/${rider.id}`, { method: 'PATCH', body });
+    toast(done, 'success', 5000);
+    loadRiders();
+    return null;
+  } catch (err) {
+    return err.status === 401 ? null : err.message;
+  }
+}
+
+function switchRider(rider) {
+  if (!rider.isActive) {
+    updateRider(rider, { isActive: true }, `${rider.name} can log in again.`).then((problem) => problem && toast(problem, 'error', 5000));
+    return;
+  }
+  const carrying = rider.carrying ? ` ${rider.name} still has ${rider.carrying} order${rider.carrying === 1 ? '' : 's'} out for delivery; finish or cancel ${rider.carrying === 1 ? 'it' : 'them'} from the butcher board.` : '';
+  confirmDialog({
+    title: `Switch off ${rider.name}?`,
+    body: `They are logged out straight away and cannot log in until you switch them back on.${carrying}`,
+    confirmLabel: 'Switch off',
+    danger: true,
+    onConfirm: () => updateRider(rider, { isActive: false }, `${rider.name} is switched off.`),
+  });
+}
+
+function resetPassword(rider) {
+  const input = el('input', { id: 'reset-password', maxlength: 200, autocomplete: 'off', spellcheck: 'false', 'aria-describedby': 'reset-help' });
+  confirmDialog({
+    title: `New password for ${rider.name}`,
+    body: el(
+      'div',
+      { class: 'field' },
+      el('label', { for: 'reset-password' }, 'New password'),
+      input,
+      el('p', { class: 'field__hint', id: 'reset-help' }, 'At least 8 characters. They are logged out and must use the new password.'),
+    ),
+    confirmLabel: 'Save password',
+    onConfirm: () => {
+      if (input.value.length < 8) return 'The password must be at least 8 characters.';
+      return updateRider(rider, { password: input.value }, `${rider.name}'s password has been changed.`);
+    },
+  });
+}
+
+function renderRiderTable(host, list) {
+  if (!list.length) {
+    host.replaceChildren(el('p', { class: 'empty-state' }, 'No riders yet. Add one above; they log in at /#rider with their phone number.'));
+    return;
+  }
+  const rows = list.map((r) =>
+    el(
+      'tr',
+      {},
+      el('th', { scope: 'row' }, r.name, el('p', { class: 'cell-note' }, el('a', { href: `tel:+91${r.phone}` }, r.phone))),
+      el('td', {}, r.isActive ? (r.onDuty ? 'On duty' : 'Off duty') : 'Switched off'),
+      el('td', { class: 'num' }, String(r.delivered)),
+      el('td', { class: 'num' }, String(r.failedAttempts)),
+      el('td', { class: 'num nowrap' }, r.avgDeliveryMinutes === null ? 'None' : `${r.avgDeliveryMinutes} min`),
+      el('td', { class: 'num' }, String(r.carrying)),
+      el(
+        'td',
+        {},
+        el(
+          'div',
+          { class: 'cell-actions' },
+          el('button', { type: 'button', class: r.isActive ? 'btn btn--ghost btn--sm' : 'btn btn--outline btn--sm', text: r.isActive ? 'Switch off' : 'Switch on', onclick: () => switchRider(r) }),
+          el('button', { type: 'button', class: 'btn btn--ghost btn--sm', text: 'New password', onclick: () => resetPassword(r) }),
+        ),
+      ),
+    ),
+  );
+  host.replaceChildren(
+    el(
+      'div',
+      { class: 'table-scroll', tabindex: '0', role: 'region', 'aria-label': 'Riders table, scrolls sideways' },
+      el(
+        'table',
+        { class: 'data-table data-table--riders' },
+        el('thead', {}, el('tr', {}, ['Rider', 'Now', 'Delivered', 'Couldn\'t deliver', 'Avg. time', 'Out now', ''].map((h) => el('th', { scope: 'col' }, h)))),
+        el('tbody', {}, rows),
+      ),
+    ),
+  );
+}
+
+async function loadRiders() {
+  const host = $('#rider-results');
+  if (!host) return;
+  try {
+    const params = new URLSearchParams({ from: riderQuery.from, to: riderQuery.to });
+    const list = await call(`/api/admin/riders?${params}`);
+    if (currentTab !== 'riders') return;
+    renderRiderTable(host, list);
+  } catch (err) {
+    if (err.status !== 401) host.replaceChildren(el('p', { class: 'notice notice--error' }, err.message));
+  }
+}
+
+function renderRidersTab() {
+  panel().replaceChildren(
+    el('h2', { class: 'panel-title' }, 'Riders'),
+    el('p', { class: 'panel-lede' }, 'Each rider has their own login at /#rider. Numbers below count deliveries finished, failed attempts reported and the average time from pickup to the door, for the dates you choose.'),
+    riderForm(),
+    riderRangeFilters(),
+    el('div', { id: 'rider-results', 'aria-live': 'polite' }),
+  );
+  loadRiders();
+}
+
 // ---------------- Lifecycle ----------------
 function onExpired() {
   if (!active || awaitingLogin) return; // a second 401 while the login screen is already up
@@ -398,6 +868,8 @@ function selectTab(id) {
     dashPoller = createPoller(renderOverview, { interval: 15000, onStatus: (s) => s !== 'unauthorized' && setConnectionBanner(s) });
     dashPoller.start();
   } else if (id === 'orders') renderOrdersTab();
+  else if (id === 'customers') renderCustomersTab();
+  else if (id === 'riders') renderRidersTab();
   else renderProductsTab();
 }
 
@@ -411,7 +883,7 @@ export async function startAdmin(message = '') {
     if (!active) return;
   }
   setStaffBar(ROLE, [logoutButton(ROLE, () => { stopAdmin(); startAdmin(); })]);
-  tabs = tabBar([{ id: 'overview', label: 'Overview' }, { id: 'orders', label: 'Orders' }, { id: 'products', label: 'Products' }], selectTab);
+  tabs = tabBar([{ id: 'overview', label: 'Overview' }, { id: 'orders', label: 'Orders' }, { id: 'customers', label: 'Customers' }, { id: 'riders', label: 'Riders' }, { id: 'products', label: 'Products' }], selectTab);
   $('#staff-root').replaceChildren(tabs.node, el('section', { id: 'staff-panel', class: 'staff-panel', role: 'tabpanel', tabindex: '-1' }));
   tabs.select(currentTab);
 }

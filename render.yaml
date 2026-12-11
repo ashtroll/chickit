@@ -1,9 +1,9 @@
-# Render Blueprint for FreshCut (one web service + one persistent disk).
+# Render Blueprint for Chickit (one web service + one persistent disk).
 # Persistent disks require a paid instance type (Starter or above) and limit the
 # service to a single instance. See README.md, "Deploy on Render".
 services:
   - type: web
-    name: freshcut
+    name: chickit
     runtime: node
     plan: starter
     region: singapore
@@ -12,7 +12,7 @@ services:
     healthCheckPath: /health
     autoDeploy: true
     disk:
-      name: freshcut-data
+      name: chickit-data
       mountPath: /var/data
       sizeGB: 1
     envVars:
@@ -32,5 +32,23 @@ services:
         sync: false
       - key: SHOP_PHONE
         sync: false
+      - key: SHOP_ADDRESS
+        sync: false
+      - key: SHOP_FSSAI
+        sync: false
+      - key: SHOP_GSTIN
+        sync: false
+      - key: PAYMENT_METHODS
+        value: online
+      - key: PAYMENT_GATEWAY
+        value: razorpay
+      - key: RAZORPAY_KEY_ID
+        sync: false
+      - key: RAZORPAY_KEY_SECRET
+        sync: false
+      - key: RAZORPAY_WEBHOOK_SECRET
+        sync: false
+      # SMS verification is off. To switch it on add OTP_REQUIRED=true,
+      # SMS_PROVIDER=msg91, MSG91_AUTH_KEY and MSG91_TEMPLATE_ID.
       - key: DELIVERY_FEE
         value: "0"

@@ -106,12 +106,12 @@ test('two staff phones pressing the same button: only one change is applied', as
   assert.equal(history, 1);
 });
 
-test('staff board lists open orders and reports the latest order id', async () => {
+test('staff board lists open orders and reports the latest board position', async () => {
   const { id } = await newOrder();
   const res = await t.request('GET', '/api/staff/orders', { token: butcher });
   assert.equal(res.status, 200);
-  assert.equal(res.body.data.latestOrderId, id);
   const listed = res.body.data.orders.find((o) => o.id === id);
+  assert.equal(res.body.data.latestSeq, listed.boardSeq);
   assert.equal(listed.phone, '9876543210');
   assert.equal(listed.items[0].quantityKg, 1);
   assert.equal(listed.items[0].pricePerKg, 260);

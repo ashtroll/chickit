@@ -1,8 +1,13 @@
 // Customer storefront: catalogue, cart drawer and checkout.
+import { takePayment } from './pay.js';
 import { el, $, api, ApiError, formatINR, formatKg, uuid, toast, withBusy, showFieldErrors, JUST_PLACED_KEY, telHref } from './lib.js';
 
-const CART_KEY = 'freshcut.cart.v1';
-const ORDERS_KEY = 'freshcut.orders.v1';
+const CART_KEY = 'chickit.cart.v1';
+const ORDERS_KEY = 'chickit.orders.v1';
+const VERIFIED_KEY = 'chickit.phoneVerification';
+const LAST_ORDER_KEY = 'chickit.lastOrder.v1'; // productId -> half-kg units of the last order placed here
+const DETAILS_KEY = 'chickit.details.v1'; // delivery details, only if the customer chose to save them
+const QUICK_UNITS = [1, 2, 4]; // 0.5 kg, 1 kg, 2 kg
 const MAX_UNITS = 40; // 20 kg in 0.5 kg units, same as the server
 
 const state = {
@@ -10,10 +15,12 @@ const state = {
   byId: new Map(),
   category: 'All',
   cart: new Map(), // productId -> half-kg units
-  config: { deliveryFee: 0, shopPhone: '' },
+  config: { deliveryFee: 0, shopPhone: '', otpRequired: false, paymentMethods: ['online'] },
+  otp: null, // { phone, challengeId, resendAfter } while a code is pending
   loaded: false,
   idempotencyKey: null,
   cards: new Map(), // productId -> { root, action, line }
+  location: null, // { lat, lng, accuracy } once the customer shares an exact pin
 };
 
 let refreshTimer = null;
@@ -64,13 +71,13 @@ function setUnits(productId, units) {
   renderCart();
 }
 
-function addToCart(productId) {
+function addToCart(productId, units = 1) {
   const product = state.byId.get(productId);
   if (!product?.isAvailable) {
     toast(`${product?.name || 'This item'} is sold out today.`, 'error');
     return;
   }
-  setUnits(productId, (state.cart.get(productId) || 0) + 1);
+  setUnits(productId, (state.cart.get(productId) || 0) + units);
   const btn = $('#cart-open');
   btn.classList.remove('bump');
   void btn.offsetWidth; // restart the animation
@@ -137,15 +144,18 @@ function buildCard(product) {
       'div',
       { class: 'product__media' },
       productImage(product),
-      el('span', { class: 'price-tag' }, formatINR(product.pricePerKg), el('small', {}, '/kg')),
-      product.isAvailable ? null : el('span', { class: 'soldout-label' }, 'Sold out today'),
+      product.isAvailable ? null : el('span', { class: 'soldout-label' }, 'Sold out'),
     ),
     el(
       'div',
       { class: 'product__body' },
-      el('h3', { class: 'product__name' }, product.name),
+      el(
+        'div',
+        { class: 'product__top' },
+        el('h3', { class: 'product__name' }, product.name),
+        el('p', { class: 'product__price' }, formatINR(product.pricePerKg), el('small', {}, ' /kg')),
+      ),
       product.description ? el('p', { class: 'product__desc' }, product.description) : null,
-      el('p', { class: 'product__avail' }, product.isAvailable ? 'Available today' : 'Not available today'),
       action,
       line,
     ),
@@ -163,22 +173,28 @@ function updateCard(productId) {
   const hadFocus = card.action.contains(document.activeElement) ? document.activeElement.dataset.step || 'add' : null;
 
   if (!product.isAvailable) {
-    card.action.replaceChildren(el('button', { type: 'button', class: 'btn btn--outline btn--block', disabled: true }, 'Sold out today'));
+    card.action.replaceChildren(el('p', { class: 'product__line' }, 'Sold out today. Back soon.'));
   } else if (units === 0) {
+    // The usual amounts as one tap each; the stepper takes over once it is in the cart.
     card.action.replaceChildren(
-      el('button', {
-        type: 'button',
-        class: 'btn btn--primary btn--block',
-        onclick: () => addToCart(productId),
-        'aria-label': `Add 0.5 kg of ${product.name} to cart`,
-        dataset: { step: 'add' },
-        text: 'Add 0.5 kg',
-      }),
+      el(
+        'div',
+        { class: 'weights', role: 'group', 'aria-label': `Add ${product.name}` },
+        QUICK_UNITS.map((u, i) =>
+          el('button', {
+            type: 'button',
+            onclick: () => addToCart(productId, u),
+            'aria-label': `Add ${formatKg(u / 2)} of ${product.name}, ${formatINR((product.pricePerKg * u) / 2)}`,
+            dataset: { step: i === 0 ? 'add' : `add-${u}` },
+            text: formatKg(u / 2),
+          }),
+        ),
+      ),
     );
   } else {
     card.action.replaceChildren(stepper(productId, units));
   }
-  card.line.textContent = units ? `${formatKg(units / 2)} in cart, ${formatINR((product.pricePerKg * units) / 2)}` : '';
+  card.line.textContent = units ? `${formatINR((product.pricePerKg * units) / 2)} for ${formatKg(units / 2)}` : '';
 
   // Keep keyboard focus on the matching control after re-rendering.
   if (hadFocus) {
@@ -216,9 +232,14 @@ function renderGrid() {
   // Available products first, then sold out.
   visible.sort((a, b) => Number(b.isAvailable) - Number(a.isAvailable));
   $('#product-grid').replaceChildren(...visible.map(buildCard));
+  // The first rows are on screen at load: fetch their photos straight away.
+  for (const img of [...document.querySelectorAll('#product-grid img')].slice(0, 3)) img.loading = 'eager';
   const status = $('#product-status');
   if (!state.products.length) status.replaceChildren(el('p', {}, 'The counter is being set up. Please check back soon.'));
   else status.replaceChildren();
+  const available = state.products.filter((p) => p.isAvailable).length;
+  $('#menu-count').textContent = state.products.length ? `${available} of ${state.products.length} cuts in stock` : '';
+  renderReorder();
 }
 
 async function loadProducts({ quiet = false } = {}) {
@@ -253,6 +274,105 @@ async function loadProducts({ quiet = false } = {}) {
   }
 }
 
+// ---------------- The scale ----------------
+/** Same text with every digit as an unlit "8", drawn behind the real readout. */
+const ghost = (text) => text.replace(/\d/g, '8');
+let lastScale = '';
+function setReadout(node, text) {
+  if (node.textContent === text) return;
+  node.textContent = text;
+  node.dataset.ghost = ghost(text);
+  node.classList.remove('is-tick');
+  void node.offsetWidth; // restart the flash
+  node.classList.add('is-tick');
+}
+function renderScale(kg, total) {
+  const bar = $('#scale');
+  const show = kg > 0;
+  const wasHidden = bar.hidden;
+  bar.hidden = !show;
+  $('#view-store').classList.toggle('has-scale', show);
+  if (!show) return;
+  if (wasHidden) {
+    bar.classList.remove('is-arriving');
+    void bar.offsetWidth;
+    bar.classList.add('is-arriving');
+  }
+  const weight = `${kg.toLocaleString('en-IN', { minimumFractionDigits: 1, maximumFractionDigits: 1 })} kg`;
+  const amount = formatINR(total);
+  if (weight + amount === lastScale) return;
+  lastScale = weight + amount;
+  setReadout($('#scale-weight'), weight);
+  setReadout($('#scale-total'), amount);
+  $('#scale-open').setAttribute('aria-label', `Cart: ${weight}, ${amount}. Open cart`);
+}
+
+// ---------------- Order again ----------------
+function lastOrderUnits() {
+  try {
+    const raw = JSON.parse(localStorage.getItem(LAST_ORDER_KEY) || '{}');
+    return Object.entries(raw)
+      .map(([id, u]) => [Number(id), Number(u)])
+      .filter(([id, u]) => Number.isInteger(id) && Number.isInteger(u) && u >= 1 && u <= MAX_UNITS);
+  } catch {
+    return [];
+  }
+}
+function renderReorder() {
+  const host = $('#reorder');
+  // Only items still on the counter today, and only when the cart is empty.
+  const lines = lastOrderUnits().filter(([id]) => state.byId.get(id)?.isAvailable);
+  if (!lines.length || state.cart.size) {
+    host.hidden = true;
+    return;
+  }
+  const summary = lines.map(([id, u]) => `${state.byId.get(id).name} ${formatKg(u / 2)}`).join(', ');
+  host.className = 'reorder';
+  host.replaceChildren(
+    el('p', { class: 'reorder__title' }, 'Order again'),
+    el('p', { class: 'reorder__items' }, summary),
+    el('button', {
+      type: 'button',
+      class: 'btn btn--primary btn--sm',
+      text: 'Add to cart',
+      onclick: () => {
+        for (const [id, u] of lines) setUnits(id, u);
+        renderReorder();
+        toast('Your last order is in the cart.', 'success');
+      },
+    }),
+  );
+  host.hidden = false;
+}
+
+// ---------------- Saved delivery details ----------------
+const SAVED_FIELDS = ['customerName', 'phone', 'address', 'landmark', 'pincode'];
+function restoreDetails() {
+  let saved = null;
+  try {
+    saved = JSON.parse(localStorage.getItem(DETAILS_KEY) || 'null');
+  } catch {
+    saved = null;
+  }
+  if (!saved || typeof saved !== 'object') return;
+  const form = $('#checkout-form');
+  for (const name of SAVED_FIELDS) {
+    if (typeof saved[name] === 'string' && !form.elements[name].value) form.elements[name].value = saved[name].slice(0, 300);
+  }
+  if (saved.landmark || saved.pincode) $('#more-fields').open = true;
+}
+function storeDetails(values) {
+  try {
+    if ($('#c-remember').checked) {
+      localStorage.setItem(DETAILS_KEY, JSON.stringify(Object.fromEntries(SAVED_FIELDS.map((k) => [k, values[k]]))));
+    } else {
+      localStorage.removeItem(DETAILS_KEY);
+    }
+  } catch {
+    /* storage blocked: nothing to remember */
+  }
+}
+
 // ---------------- Cart drawer ----------------
 function renderCart() {
   const { lines, subtotal, deliveryFee, total, units } = totals();
@@ -262,6 +382,10 @@ function renderCart() {
   $('#cart-delivery').textContent = deliveryFee ? formatINR(deliveryFee) : 'Free';
   $('#cart-total').textContent = formatINR(total);
   const empty = units === 0;
+  renderScale(units / 2, total);
+  if (state.loaded) renderReorder();
+  const onlineOnly = state.config.paymentMethods.length === 1 && state.config.paymentMethods[0] === 'online';
+  $('#place-order').textContent = onlineOnly && total ? `Pay ${formatINR(total)}` : 'Place order';
   $('#cart-empty').hidden = !empty;
   $('#cart-foot').hidden = empty && $('#checkout-form').hidden;
   const hasSoldOut = lines.some((l) => !l.product.isAvailable);
@@ -345,6 +469,7 @@ function showCartStep() {
   $('#cart-checkout').hidden = false;
   $('#place-order').hidden = true;
   $('#cart-title').textContent = 'Your cart';
+  $('#cart-drawer').classList.remove('is-checkout');
 }
 
 function showCheckoutStep() {
@@ -353,8 +478,11 @@ function showCheckoutStep() {
   $('#cart-checkout').hidden = true;
   $('#place-order').hidden = false;
   $('#cart-title').textContent = 'Checkout';
+  $('#cart-drawer').classList.add('is-checkout');
   $('#checkout-alert').hidden = true;
-  $('#c-name').focus();
+  const form = $('#checkout-form');
+  const firstEmpty = ['customerName', 'phone', 'address'].map((n) => form.elements[n]).find((f) => !f.value.trim());
+  (firstEmpty || $('#place-order')).focus();
 }
 
 // ---------------- Checkout ----------------
@@ -369,7 +497,72 @@ function readForm() {
     pincode: String(data.get('pincode') || '').trim(),
     notes: String(data.get('notes') || '').trim(),
     paymentMethod: String(data.get('paymentMethod') || ''),
+    marketingConsent: $('#c-marketing').checked,
+    location: state.location,
   };
+}
+
+// ---------------- Exact location (map pin for the rider) ----------------
+const POOR_ACCURACY_M = 150;
+const LOCATE_HINT = 'Gives the rider an exact map pin to your door. Used only for this delivery.';
+
+function renderLocate() {
+  const box = $('#locate');
+  const loc = state.location;
+  box.classList.toggle('is-set', Boolean(loc));
+  $('#locate-btn').textContent = loc ? 'Update location' : 'Use my current location';
+  const row = box.querySelector('.locate__row');
+  row.replaceChildren(
+    $('#locate-btn'),
+    ...(loc
+      ? [
+          el('a', { href: `https://www.google.com/maps?q=${loc.lat},${loc.lng}`, target: '_blank', rel: 'noopener' }, 'Check on map'),
+          el('button', { type: 'button', class: 'link-btn', text: 'Remove', onclick: () => setLocation(null, 'Location removed. The rider will use your address.') }),
+        ]
+      : []),
+  );
+  if (loc) {
+    const metres = Math.round(loc.accuracy);
+    $('#locate-status').textContent =
+      metres > POOR_ACCURACY_M
+        ? `Location added, but only accurate to about ${metres} m. Make sure your address is complete.`
+        : `Location added, accurate to about ${metres} m. The rider gets an exact pin.`;
+  } else {
+    $('#locate-status').textContent = LOCATE_HINT;
+  }
+}
+
+function setLocation(location, message) {
+  state.location = location;
+  state.idempotencyKey = null; // details changed: a new checkout attempt
+  $('#c-location-error').textContent = '';
+  renderLocate();
+  if (message) $('#locate-status').textContent = message;
+}
+
+function locateMe() {
+  const button = $('#locate-btn');
+  button.disabled = true;
+  button.classList.add('is-busy');
+  $('#locate-status').textContent = 'Finding your location…';
+  const done = () => {
+    button.disabled = false;
+    button.classList.remove('is-busy');
+  };
+  navigator.geolocation.getCurrentPosition(
+    (pos) => {
+      done();
+      setLocation({ lat: pos.coords.latitude, lng: pos.coords.longitude, accuracy: pos.coords.accuracy });
+    },
+    (err) => {
+      done();
+      $('#locate-status').textContent =
+        err.code === err.PERMISSION_DENIED
+          ? 'Location permission was refused. You can still order with your address.'
+          : 'Could not find your location. You can still order with your address.';
+    },
+    { enableHighAccuracy: true, timeout: 15000, maximumAge: 60000 },
+  );
 }
 
 /** Mirrors the server rules so customers get instant feedback; the server re-checks everything. */
@@ -383,8 +576,122 @@ function validateForm(v) {
   if (v.landmark.length > 100) errors.landmark = 'Landmark must be at most 100 characters.';
   if (v.pincode && !/^[1-9]\d{5}$/.test(v.pincode)) errors.pincode = 'PIN code must be 6 digits.';
   if (v.notes.length > 200) errors.notes = 'Note must be at most 200 characters.';
-  if (!['cod', 'upi_on_delivery'].includes(v.paymentMethod)) errors.paymentMethod = 'Choose a payment method.';
+  if (!state.config.paymentMethods.includes(v.paymentMethod)) errors.paymentMethod = 'Choose a payment method.';
   return errors;
+}
+
+// ---------------- Phone verification (OTP) ----------------
+/** Same rule as the server: the 10-digit number without +91, 91 or 0. */
+function normalizePhone(value) {
+  const match = /^(?:\+91|91|0)?([6-9]\d{9})$/.exec(String(value).replace(/[\s-]/g, ''));
+  return match ? match[1] : null;
+}
+
+/** A verification lasts 30 minutes, so a second order soon after needs no new code. */
+function verifiedTokenFor(phone) {
+  try {
+    const saved = JSON.parse(sessionStorage.getItem(VERIFIED_KEY) || 'null');
+    if (saved && saved.phone === phone && saved.expiresAt > Date.now() + 60000) return saved.token;
+  } catch {
+    /* ignore */
+  }
+  return null;
+}
+
+let resendTimer = null;
+function setPlaceLabel() {
+  $('#place-order').textContent = $('#otp-box').hidden ? 'Place order' : 'Verify and place order';
+}
+
+function showOtpError(message) {
+  $('#c-otp-error').textContent = message;
+  $('#c-otp').setAttribute('aria-invalid', message ? 'true' : 'false');
+}
+
+function tickResend() {
+  const button = $('#otp-resend');
+  const wait = state.otp ? Math.ceil((state.otp.resendAfter - Date.now()) / 1000) : 0;
+  button.disabled = wait > 0;
+  button.textContent = wait > 0 ? `Send a new code (${wait} s)` : 'Send a new code';
+  if (wait <= 0) {
+    clearInterval(resendTimer);
+    resendTimer = null;
+  }
+}
+
+function resetOtp() {
+  state.otp = null;
+  clearInterval(resendTimer);
+  resendTimer = null;
+  $('#otp-box').hidden = true;
+  $('#c-otp').value = '';
+  showOtpError('');
+  setPlaceLabel();
+}
+
+async function sendCode(phone) {
+  const alertBox = $('#checkout-alert');
+  try {
+    const result = await api('/api/otp/send', { method: 'POST', body: { phone }, retries: 0 });
+    state.otp = { phone, challengeId: result.challengeId, resendAfter: result.resendAfter };
+    $('#otp-label').textContent = `Enter the 6-digit code sent to +91 ${phone.replace(/(\d{5})(\d{5})/, '$1 $2')}`;
+    $('#c-otp-hint').textContent = result.devCode
+      ? `Development mode, no SMS is sent. Your code is ${result.devCode}.`
+      : 'This confirms your mobile number so the rider can reach you.';
+    $('#c-otp').value = '';
+    showOtpError('');
+    $('#otp-box').hidden = false;
+    setPlaceLabel();
+    clearInterval(resendTimer);
+    resendTimer = setInterval(tickResend, 1000);
+    tickResend();
+    $('#otp-box').scrollIntoView({ block: 'nearest' });
+    $('#c-otp').focus();
+    toast('We sent you a code by SMS.', 'success');
+  } catch (err) {
+    if (err.code === 'OTP_COOLDOWN' && state.otp?.phone === phone) {
+      $('#otp-box').hidden = false;
+      showOtpError(err.message);
+      return;
+    }
+    alertBox.textContent = err.message;
+    alertBox.hidden = false;
+    alertBox.scrollIntoView({ block: 'nearest' });
+  }
+}
+
+/**
+ * Returns a verification token for the phone, or null when the customer still
+ * has to enter a code (which this function has just asked for).
+ */
+async function ensureVerified(phone) {
+  const saved = verifiedTokenFor(phone);
+  if (saved) return saved;
+  if (!state.otp || state.otp.phone !== phone) {
+    await sendCode(phone);
+    return null;
+  }
+  const input = $('#c-otp');
+  const code = input.value.replace(/\s/g, '');
+  if (!/^\d{6}$/.test(code)) {
+    showOtpError('Enter the 6-digit code from the SMS.');
+    input.focus();
+    return null;
+  }
+  try {
+    const result = await api('/api/otp/verify', { method: 'POST', body: { phone, challengeId: state.otp.challengeId, code }, retries: 0 });
+    sessionStorage.setItem(VERIFIED_KEY, JSON.stringify({ phone, token: result.verificationToken, expiresAt: result.expiresAt }));
+    resetOtp();
+    return result.verificationToken;
+  } catch (err) {
+    showOtpError(err.message);
+    if (err.code === 'OTP_EXPIRED' || err.code === 'OTP_LOCKED') {
+      state.otp.resendAfter = 0;
+      tickResend();
+    }
+    input.select();
+    return null;
+  }
 }
 
 async function submitOrder(event) {
@@ -394,6 +701,7 @@ async function submitOrder(event) {
   alertBox.hidden = true;
   const values = readForm();
   const errors = validateForm(values);
+  if (errors.landmark || errors.pincode || errors.notes) $('#more-fields').open = true;
   const first = showFieldErrors(form, errors, 'c-');
   if (first) {
     first.focus();
@@ -408,6 +716,12 @@ async function submitOrder(event) {
   const body = { ...values, items: lines.map((l) => ({ productId: l.product.id, quantityKg: l.kg })) };
 
   await withBusy($('#place-order'), async () => {
+    if (state.config.otpRequired) {
+      const phone = normalizePhone(values.phone);
+      const token = await ensureVerified(phone);
+      if (!token) return;
+      body.phoneVerificationToken = token;
+    }
     try {
       const result = await api('/api/orders', {
         method: 'POST',
@@ -417,10 +731,30 @@ async function submitOrder(event) {
       });
       rememberOrder(result.order, result.trackingToken);
       sessionStorage.setItem(JUST_PLACED_KEY, result.trackingToken);
+      storeDetails(values);
+      try {
+        localStorage.setItem(LAST_ORDER_KEY, JSON.stringify(Object.fromEntries(state.cart)));
+      } catch {
+        /* storage blocked */
+      }
+      if (result.order.paymentStatus === 'pending') {
+        // The order exists but is unpaid. Whatever happens in Checkout, the
+        // order page shows the outcome and offers "Pay now" if needed.
+        if (result.payment) {
+          try {
+            await takePayment(result.trackingToken, result.payment);
+          } catch (err) {
+            toast(err.message, 'error', 6000);
+          }
+        }
+      }
       state.cart.clear();
       state.idempotencyKey = null;
       saveCart();
       form.reset();
+      setLocation(null);
+      restoreDetails();
+      resetOtp();
       closeCart();
       renderCart();
       for (const id of state.cards.keys()) updateCard(id);
@@ -430,6 +764,12 @@ async function submitOrder(event) {
         alertBox.textContent = `${err.message} Your order was not confirmed yet. Tap "Place order" again; you will not be charged twice.`;
       } else {
         state.idempotencyKey = null; // definitive rejection: the next try is a new attempt
+        if (err.code === 'PHONE_NOT_VERIFIED') {
+          sessionStorage.removeItem(VERIFIED_KEY);
+          resetOtp();
+          await sendCode(normalizePhone(values.phone));
+          return;
+        }
         if (err.code === 'PRODUCT_UNAVAILABLE' || err.details?.missingProductIds) {
           await loadProducts({ quiet: true });
           showCartStep();
@@ -463,8 +803,8 @@ async function renderActiveOrderBanner() {
       el(
         'div',
         { class: 'order-banner' },
-        el('span', {}, `Order ${order.orderNumber} is in progress.`),
-        el('a', { href: `#track/${latest.token}` }, 'Track your order'),
+        el('span', {}, order.paymentStatus === 'pending' ? `Order ${order.orderNumber} is waiting for payment.` : `Order ${order.orderNumber} is in progress.`),
+        el('a', { href: `#track/${latest.token}` }, order.paymentStatus === 'pending' ? 'Pay now' : 'Track your order'),
       ),
     );
     host.hidden = false;
@@ -476,6 +816,22 @@ async function renderActiveOrderBanner() {
 // ---------------- Lifecycle ----------------
 function onVisibility() {
   if (!document.hidden) loadProducts({ quiet: true });
+}
+
+/** Shows only the payment options the shop accepts; hides the choice entirely if there is one. */
+function applyPaymentMethods() {
+  const methods = state.config.paymentMethods?.length ? state.config.paymentMethods : ['online'];
+  state.config.paymentMethods = methods;
+  for (const option of document.querySelectorAll('.pay-option')) {
+    const allowed = methods.includes(option.dataset.method);
+    option.hidden = !allowed;
+    option.querySelector('input').disabled = !allowed;
+  }
+  const first = document.querySelector(`.pay-option[data-method="${methods[0]}"] input`);
+  if (first) first.checked = true;
+  $('.pay-options').classList.toggle('pay-options--single', methods.length === 1);
+  $('#cart-total-label').textContent = methods.includes('online') ? 'Total' : 'Total to pay at delivery';
+  $('#place-order').textContent = methods.length === 1 && methods[0] === 'online' ? 'Place order and pay' : 'Place order';
 }
 
 /** One-time setup: DOM listeners for the static storefront markup, cart and shop config. */
@@ -491,10 +847,30 @@ async function initStore() {
   $('#cart-checkout').addEventListener('click', showCheckoutStep);
   $('#checkout-back').addEventListener('click', showCartStep);
   $('#checkout-form').addEventListener('submit', submitOrder);
-  $('#checkout-form').addEventListener('input', () => {
+  $('#checkout-form').addEventListener('input', (event) => {
+    if (event.target.name === 'otp') {
+      // Auto-submit once all six digits are in (also when the phone fills it from the SMS).
+      if (/^\d{6}$/.test(event.target.value.trim()) && !$('#place-order').disabled) $('#checkout-form').requestSubmit();
+      return;
+    }
     state.idempotencyKey = null; // details changed: treat as a new attempt
+    if (event.target.name === 'phone' && state.otp && normalizePhone(event.target.value) !== state.otp.phone) resetOtp();
   });
-  $('#hero-shop').addEventListener('click', () => $('#menu').scrollIntoView());
+  $('#otp-resend').addEventListener('click', () => state.otp && sendCode(state.otp.phone));
+  $('#otp-change').addEventListener('click', () => {
+    resetOtp();
+    $('#c-phone').focus();
+  });
+  // Browsers only share location on HTTPS (or localhost).
+  if ('geolocation' in navigator && window.isSecureContext) {
+    $('#locate').hidden = false;
+    $('#locate-btn').addEventListener('click', locateMe);
+  }
+  $('#scale-open').addEventListener('click', openCart);
+  $('#scale-checkout').addEventListener('click', () => {
+    openCart();
+    if (!$('#cart-checkout').disabled) showCheckoutStep();
+  });
   const heroImg = $('#hero-img');
   const markNoImage = () => heroImg.parentElement.classList.add('no-image');
   heroImg.addEventListener('error', markNoImage);
@@ -504,6 +880,11 @@ async function initStore() {
   } catch {
     /* defaults are fine */
   }
+  applyPaymentMethods();
+  restoreDetails();
+  const fee = state.config.deliveryFee;
+  $('#delivery-note').textContent = fee ? `Delivery ${formatINR(fee)}` : 'Free delivery';
+  $('#drawer-note').textContent = `${fee ? `Delivery ${formatINR(fee)}.` : 'Free delivery.'} Full refund if the shop cannot deliver.`;
   if (state.config.shopPhone) {
     $('#footer-phone').replaceChildren('Questions or changes to an order? Call ', el('a', { href: telHref(state.config.shopPhone) }, state.config.shopPhone));
   }

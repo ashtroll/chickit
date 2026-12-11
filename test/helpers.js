@@ -14,8 +14,8 @@ const { createLogger } = require('../src/lib/logger');
 
 const PASSWORDS = { butcher: 'butcher-test-password', admin: 'admin-test-password' };
 
-async function startServer(env = {}) {
-  const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'freshcut-test-'));
+async function startServer(env = {}, { fetchImpl } = {}) {
+  const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'chickit-test-'));
   const config = loadConfig({
     NODE_ENV: 'test',
     DATA_DIR: dataDir,
@@ -24,9 +24,12 @@ async function startServer(env = {}) {
     SESSION_SECRET: 'test-secret-0123456789-abcdefghijklmnopqrstuvwxyz',
     LOGIN_RATE_LIMIT: '1000',
     ORDER_RATE_LIMIT: '1000',
+    OTP_REQUIRED: 'false',
+    OTP_RATE_LIMIT: '1000',
+    PAYMENT_METHODS: 'online,cod,upi_on_delivery',
     ...env,
   });
-  const { app, db, services } = await createApp(config, { logger: createLogger('silent') });
+  const { app, db, services, stop } = await createApp(config, { logger: createLogger('silent'), ...(fetchImpl ? { fetchImpl } : {}) });
   const server = await new Promise((resolve) => {
     const s = app.listen(0, '127.0.0.1', () => resolve(s));
   });
@@ -70,12 +73,13 @@ async function startServer(env = {}) {
   }
 
   async function close() {
+    stop();
     await new Promise((resolve) => server.close(resolve));
     db.close();
     fs.rmSync(dataDir, { recursive: true, force: true });
   }
 
-  return { base, request, login, placeOrder, close, db, dataDir, uploadsDir: services.uploadsDir, config };
+  return { base, request, login, placeOrder, close, db, dataDir, uploadsDir: services.uploadsDir, config, services };
 }
 
 /** A real PNG image generated in memory. */

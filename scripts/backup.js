@@ -3,8 +3,8 @@
  * Consistent online backup of the database and product photos, safe while the
  * server is running (uses SQLite's backup API, not a raw file copy).
  *
- *   npm run backup                 -> DATA_DIR/backups/freshcut-<timestamp>/
- *   npm run backup -- /some/dir    -> /some/dir/freshcut-<timestamp>/
+ *   npm run backup                 -> DATA_DIR/backups/chickit-<timestamp>/
+ *   npm run backup -- /some/dir    -> /some/dir/chickit-<timestamp>/
  *
  * Keeps the newest BACKUP_KEEP (default 14) backups in the target folder.
  * Restore steps are in README.md ("Backup and restore").
@@ -15,20 +15,20 @@ const Database = require('better-sqlite3');
 
 async function main() {
   const dataDir = path.resolve(process.env.DATA_DIR || path.join(__dirname, '..', 'data'));
-  const dbFile = path.join(dataDir, 'freshcut.db');
+  const dbFile = path.join(dataDir, 'chickit.db');
   if (!fs.existsSync(dbFile)) throw new Error(`No database found at ${dbFile}`);
 
   const targetRoot = path.resolve(process.argv[2] || path.join(dataDir, 'backups'));
   const stamp = new Date().toISOString().replace(/[:.]/g, '-').slice(0, 19);
-  const target = path.join(targetRoot, `freshcut-${stamp}`);
+  const target = path.join(targetRoot, `chickit-${stamp}`);
   fs.mkdirSync(target, { recursive: true, mode: 0o750 });
 
   const db = new Database(dbFile, { readonly: true, fileMustExist: true });
-  await db.backup(path.join(target, 'freshcut.db'));
+  await db.backup(path.join(target, 'chickit.db'));
   db.close();
 
   // Switch the copy out of WAL mode so the backup is one self-contained file.
-  const check = new Database(path.join(target, 'freshcut.db'));
+  const check = new Database(path.join(target, 'chickit.db'));
   check.pragma('journal_mode = DELETE');
   const integrity = check.pragma('integrity_check', { simple: true });
   check.close();
@@ -40,7 +40,7 @@ async function main() {
   const keep = Number(process.env.BACKUP_KEEP) || 14;
   const old = fs
     .readdirSync(targetRoot)
-    .filter((n) => /^freshcut-\d{4}-/.test(n))
+    .filter((n) => /^chickit-\d{4}-/.test(n))
     .sort()
     .reverse()
     .slice(keep);

@@ -1,0 +1,20 @@
+# Litestream: continuous replication of the SQLite database to object storage.
+# Values come from environment variables (set them in .env).
+#
+# Restore onto a new server, before the app starts for the first time (it
+# refuses to overwrite an existing database):
+#   docker compose --profile backup run --rm litestream restore -if-db-not-exists /data/chickit.db
+#   docker compose --profile backup up -d
+dbs:
+  - path: /data/chickit.db
+    replicas:
+      - type: s3
+        bucket: ${LITESTREAM_BUCKET}
+        path: chickit
+        endpoint: ${LITESTREAM_ENDPOINT}
+        region: ${LITESTREAM_REGION}
+        access-key-id: ${LITESTREAM_ACCESS_KEY_ID}
+        secret-access-key: ${LITESTREAM_SECRET_ACCESS_KEY}
+        # Keep 30 days of history: point-in-time restore to any moment in that window.
+        retention: 720h
+        snapshot-interval: 24h

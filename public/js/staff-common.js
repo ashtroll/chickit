@@ -1,4 +1,4 @@
-// Shared staff helpers: token storage, login screen, top bar and tabs.
+// Shared staff helpers (butcher, admin, rider): token storage, login screen, top bar and tabs.
 //
 // Token storage: the bearer token is kept in localStorage so the shop phone
 // stays logged in for the shift (12 h server-side expiry by default). The
@@ -7,8 +7,8 @@
 // both the device and the server.
 import { el, $, api, ApiError, withBusy, toast } from './lib.js';
 
-const ROLE_LABEL = { butcher: 'Butcher panel', admin: 'Admin panel' };
-const storageKey = (role) => `freshcut.staff.${role}`;
+const ROLE_LABEL = { butcher: 'Butcher panel', admin: 'Admin panel', rider: 'Rider' };
+const storageKey = (role) => `chickit.staff.${role}`;
 
 export function getToken(role) {
   try {
@@ -25,7 +25,7 @@ export function clearToken(role) {
   localStorage.removeItem(storageKey(role));
 }
 
-function saveToken(role, session) {
+export function saveToken(role, session) {
   localStorage.setItem(storageKey(role), JSON.stringify({ token: session.token, expiresAt: session.expiresAt }));
 }
 
@@ -169,6 +169,48 @@ export function tabBar(tabs, onSelect) {
   return { node, select, badge };
 }
 
+/**
+ * Downloads a file from a staff endpoint. These need the bearer token, which a
+ * plain link cannot send, so the file is fetched and handed to the browser as
+ * a blob download. The file name comes from the server's Content-Disposition.
+ */
+export async function downloadFile(role, url, { fallbackName = 'download', onExpired } = {}) {
+  try {
+    const res = await fetch(url, { headers: { Authorization: `Bearer ${getToken(role)}` }, credentials: 'same-origin' });
+    if (res.status === 401) {
+      clearToken(role);
+      onExpired?.();
+      return;
+    }
+    if (!res.ok) {
+      const payload = await res.json().catch(() => null);
+      throw new Error(payload?.error?.message || `Download failed (${res.status}).`);
+    }
+    const name = /filename="([^"]+)"/.exec(res.headers.get('content-disposition') || '')?.[1] || fallbackName;
+    const href = URL.createObjectURL(await res.blob());
+    const link = el('a', { href, download: name, hidden: true });
+    document.body.append(link);
+    link.click();
+    link.remove();
+    setTimeout(() => URL.revokeObjectURL(href), 10000);
+  } catch (err) {
+    toast(err instanceof TypeError ? 'No connection. Check your internet and try again.' : err.message, 'error', 5000);
+  }
+}
+
+/** "Receipt" button for staff screens (shop copy of the order receipt). */
+export function receiptButton(role, order, { onExpired, className = 'btn btn--outline btn--sm' } = {}) {
+  return el('button', {
+    type: 'button',
+    class: className,
+    text: 'Receipt',
+    'aria-label': `Download receipt for order ${order.orderNumber}`,
+    onclick: (event) =>
+      withBusy(event.currentTarget, () =>
+        downloadFile(role, `/api/staff/orders/${order.id}/receipt`, { fallbackName: `shop-copy-receipt-${order.orderNumber}.pdf`, onExpired }),
+      ),
+  });
+}
 export const STATUS_LABEL = {
   placed: 'New',
   accepted: 'Accepted',

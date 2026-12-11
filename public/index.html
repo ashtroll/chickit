@@ -3,10 +3,11 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-  <title>FreshCut | Fresh chicken, cut to order</title>
-  <meta name="description" content="Order fresh chicken from your local FreshCut butcher. Cut when you order, delivered to your door. Pay cash or UPI on delivery.">
-  <meta name="theme-color" content="#E4002B">
+  <title>Chickit | Fresh chicken, cut to order</title>
+  <meta name="description" content="Order fresh chicken from your local Chickit butcher. Cut when you order, delivered to your door. Pay securely online by UPI or card.">
+  <meta name="theme-color" content="#F3F6F4">
   <link rel="icon" href="/img/favicon.svg" type="image/svg+xml">
+  <link rel="preload" href="/fonts/bricolage-latin.woff2" as="font" type="font/woff2" crossorigin>
   <link rel="preload" href="/fonts/archivo-latin-wdth.woff2" as="font" type="font/woff2" crossorigin>
   <link rel="stylesheet" href="/css/app.css">
   <link rel="stylesheet" href="/css/staff.css">
@@ -19,10 +20,11 @@
   <div id="view-store" class="view" hidden>
     <header class="site-header">
       <div class="wrap site-header__inner">
-        <a class="brand" href="/" aria-label="FreshCut home">
+        <a class="brand" href="/" aria-label="Chickit home">
           <span class="brand__mark" aria-hidden="true"></span>
-          <span class="brand__name">FreshCut</span>
+          <span class="brand__name">Chickit</span>
         </a>
+        <p class="site-header__tag" id="delivery-note">Delivered from your local butcher</p>
         <button type="button" class="cart-button" id="cart-open" aria-haspopup="dialog" aria-controls="cart-drawer">
           <svg aria-hidden="true" viewBox="0 0 24 24" width="22" height="22"><path d="M6 6h15l-1.5 9h-12z M6 6 5 3H2 M9 20a1 1 0 1 0 0-.01 M18 20a1 1 0 1 0 0-.01" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>
           <span>Cart</span>
@@ -37,9 +39,13 @@
       <section class="hero" aria-labelledby="hero-title">
         <div class="wrap hero__inner">
           <div class="hero__copy">
-            <h1 id="hero-title" class="hero__title">Cut when you order. <span class="hero__line">At your door, fresh.</span></h1>
-            <p class="hero__lede">Chicken from your local FreshCut butcher, cleaned and cut by hand after your order comes in. Pay cash or UPI when it arrives.</p>
-            <button type="button" class="btn btn--primary btn--lg" id="hero-shop">Choose your cuts</button>
+            <h1 id="hero-title" class="hero__title">Fresh chicken, cut after you order.</h1>
+            <p class="hero__lede">Cleaned and cut by hand at your local Chickit butcher, then sent straight to your door.</p>
+            <ul class="promises" aria-label="What you can count on">
+              <li>Cut by hand for each order</li>
+              <li>Pay by UPI, card or netbanking</li>
+              <li>Full refund if we can't deliver</li>
+            </ul>
           </div>
           <div class="hero__media" aria-hidden="true">
             <img src="/img/hero.webp" alt="" width="1200" height="675" fetchpriority="high" class="hero__img" id="hero-img">
@@ -47,32 +53,36 @@
         </div>
       </section>
 
-      <section class="steps wrap" aria-labelledby="steps-title">
-        <h2 id="steps-title" class="visually-hidden">How ordering works</h2>
-        <ol class="steps__list">
-          <li><strong>Pick your cuts</strong><span>Add 0.5 kg at a time. Prices are per kg.</span></li>
-          <li><strong>We cut it fresh</strong><span>Your order is cleaned and cut after you place it.</span></li>
-          <li><strong>Pay at your door</strong><span>Cash or UPI to the rider on delivery.</span></li>
-        </ol>
-      </section>
-
       <section class="menu wrap" id="menu" aria-labelledby="menu-title">
+        <div id="reorder" hidden></div>
         <div class="menu__head">
           <h2 id="menu-title" class="section-title">Today's counter</h2>
+          <p class="menu__count" id="menu-count"></p>
+        </div>
+        <div class="menu__bar">
           <div class="chips" id="category-chips" role="toolbar" aria-label="Filter by category"></div>
         </div>
         <div id="product-status" class="status-region" role="status" aria-live="polite"></div>
         <ul class="product-grid" id="product-grid" aria-label="Products"></ul>
-      </section>
-    </main>
+      </section>    </main>
 
     <footer class="site-footer">
       <div class="wrap site-footer__inner">
-        <p class="site-footer__brand">FreshCut</p>
-        <p>Fresh chicken from your local butcher. Payment is collected at delivery only, by cash or UPI.</p>
+        <p class="site-footer__brand">Chickit</p>
+        <p>Fresh chicken from your local butcher. Pay securely online by UPI, card or netbanking.</p>
         <p id="footer-phone"></p>
       </div>
     </footer>
+
+    <!-- The scale: running weight and total, always one tap from checkout -->
+    <div class="scale" id="scale" hidden>
+      <button type="button" class="scale__readout" id="scale-open" aria-controls="cart-drawer" aria-haspopup="dialog">
+        <span class="scale__cell"><span class="scale__label">Weight</span><span class="scale__value" id="scale-weight" data-ghost="">0 kg</span></span>
+        <span class="scale__cell"><span class="scale__label">To pay</span><span class="scale__value" id="scale-total" data-ghost="">₹0</span></span>
+        <span class="visually-hidden">Open cart</span>
+      </button>
+      <button type="button" class="btn btn--primary scale__go" id="scale-checkout">Checkout</button>
+    </div>
 
     <!-- Cart drawer (dialog) -->
     <div class="drawer-backdrop" id="cart-backdrop" hidden></div>
@@ -116,40 +126,71 @@
           <p class="field__hint" id="c-address-hint">House or flat number, building, street and area.</p>
           <p class="field__error" id="c-address-error"></p>
         </div>
-        <div class="field-row">
-          <div class="field">
-            <label for="c-landmark">Landmark <span class="optional">(optional)</span></label>
-            <input id="c-landmark" name="landmark" maxlength="100" aria-describedby="c-landmark-error">
-            <p class="field__error" id="c-landmark-error"></p>
+        <div class="locate" id="locate" hidden>
+          <div class="locate__row">
+            <button type="button" class="btn btn--outline btn--sm" id="locate-btn">Use my current location</button>
           </div>
-          <div class="field field--short">
-            <label for="c-pincode">PIN code <span class="optional">(optional)</span></label>
-            <input id="c-pincode" name="pincode" inputmode="numeric" autocomplete="postal-code" maxlength="6" aria-describedby="c-pincode-error">
-            <p class="field__error" id="c-pincode-error"></p>
+          <p class="locate__status" id="locate-status" role="status" aria-live="polite">Gives the rider an exact map pin to your door. Used only for this delivery.</p>
+          <input type="hidden" name="location">
+          <p class="field__error" id="c-location-error"></p>
+        </div>
+        <details class="more-fields" id="more-fields">
+          <summary>Add landmark, PIN code or a note</summary>
+          <div class="more-fields__body">
+            <div class="field-row">
+              <div class="field">
+                <label for="c-landmark">Landmark</label>
+                <input id="c-landmark" name="landmark" maxlength="100" aria-describedby="c-landmark-error">
+                <p class="field__error" id="c-landmark-error"></p>
+              </div>
+              <div class="field field--short">
+                <label for="c-pincode">PIN code</label>
+                <input id="c-pincode" name="pincode" inputmode="numeric" autocomplete="postal-code" maxlength="6" aria-describedby="c-pincode-error">
+                <p class="field__error" id="c-pincode-error"></p>
+              </div>
+            </div>
+            <div class="field">
+              <label for="c-notes">Note for the butcher</label>
+              <input id="c-notes" name="notes" maxlength="200" placeholder="e.g. small pieces, keep skin on" aria-describedby="c-notes-error">
+              <p class="field__error" id="c-notes-error"></p>
+            </div>
           </div>
-        </div>
-        <div class="field">
-          <label for="c-notes">Note for the butcher <span class="optional">(optional)</span></label>
-          <input id="c-notes" name="notes" maxlength="200" placeholder="e.g. small pieces, keep skin on" aria-describedby="c-notes-error">
-          <p class="field__error" id="c-notes-error"></p>
-        </div>
-        <fieldset class="field pay-options">
-          <legend>Payment at delivery</legend>
-          <label class="pay-option"><input type="radio" name="paymentMethod" value="cod" checked><span><strong>Cash on delivery</strong><small>Pay the rider in cash.</small></span></label>
-          <label class="pay-option"><input type="radio" name="paymentMethod" value="upi_on_delivery"><span><strong>UPI on delivery</strong><small>Scan and pay the rider when your order arrives.</small></span></label>
+        </details>        <fieldset class="field pay-options">
+          <legend>Payment</legend>
+          <label class="pay-option" data-method="online"><input type="radio" name="paymentMethod" value="online" checked><span><strong>Pay online</strong><small>UPI, card or netbanking on the next screen, secured by Razorpay.</small></span></label>
+          <label class="pay-option" data-method="cod"><input type="radio" name="paymentMethod" value="cod"><span><strong>Cash on delivery</strong><small>Pay the rider in cash.</small></span></label>
+          <label class="pay-option" data-method="upi_on_delivery"><input type="radio" name="paymentMethod" value="upi_on_delivery"><span><strong>UPI on delivery</strong><small>Scan and pay the rider when your order arrives.</small></span></label>
           <p class="field__error" id="c-paymentMethod-error"></p>
         </fieldset>
+        <label class="consent">
+          <input type="checkbox" id="c-remember" checked>
+          <span>Save my details on this phone for next time. <small>Stored only in this browser.</small></span>
+        </label>
+        <label class="consent">
+          <input type="checkbox" name="marketingConsent" id="c-marketing">
+          <span>Send me offers and new arrivals by SMS or WhatsApp. <small>Optional. You can stop anytime from your order page.</small></span>
+        </label>
+        <div class="otp" id="otp-box" hidden>
+          <label for="c-otp" id="otp-label">Enter the 6-digit code we sent by SMS</label>
+          <input id="c-otp" name="otp" type="text" inputmode="numeric" autocomplete="one-time-code" maxlength="6" aria-describedby="c-otp-hint c-otp-error">
+          <p class="field__hint" id="c-otp-hint">This confirms your mobile number so the rider can reach you.</p>
+          <p class="field__error" id="c-otp-error"></p>
+          <div class="otp__actions">
+            <button type="button" class="link-btn" id="otp-resend" disabled>Send a new code</button>
+            <button type="button" class="link-btn" id="otp-change">Change number</button>
+          </div>
+        </div>
       </form>
 
       <div class="drawer__foot" id="cart-foot" hidden>
         <dl class="totals">
           <div><dt>Subtotal</dt><dd id="cart-subtotal">₹0</dd></div>
           <div><dt>Delivery</dt><dd id="cart-delivery">Free</dd></div>
-          <div class="totals__grand"><dt>Total to pay at delivery</dt><dd id="cart-total">₹0</dd></div>
+          <div class="totals__grand"><dt id="cart-total-label">Total</dt><dd id="cart-total">₹0</dd></div>
         </dl>
         <button type="button" class="btn btn--primary btn--block btn--lg" id="cart-checkout">Checkout</button>
         <button type="submit" form="checkout-form" class="btn btn--primary btn--block btn--lg" id="place-order" hidden>Place order</button>
-        <p class="drawer__note">Final prices are confirmed by the shop when you place the order.</p>
+        <p class="drawer__note" id="drawer-note">Free delivery. Full refund if the shop cannot deliver.</p>
       </div>
     </aside>
   </div>
@@ -158,7 +199,7 @@
   <div id="view-track" class="view" hidden>
     <header class="site-header">
       <div class="wrap site-header__inner">
-        <a class="brand" href="/" aria-label="FreshCut home"><span class="brand__mark" aria-hidden="true"></span><span class="brand__name">FreshCut</span></a>
+        <a class="brand" href="/" aria-label="Chickit home"><span class="brand__mark" aria-hidden="true"></span><span class="brand__name">Chickit</span></a>
         <a class="btn btn--outline btn--sm" href="/">Order more</a>
       </div>
     </header>
@@ -169,7 +210,7 @@
   <div id="view-staff" class="view staff" hidden>
     <header class="staff-bar">
       <div class="staff-bar__inner">
-        <span class="brand brand--small"><span class="brand__mark" aria-hidden="true"></span><span class="brand__name">FreshCut</span></span>
+        <span class="brand brand--small"><span class="brand__mark" aria-hidden="true"></span><span class="brand__name">Chickit</span></span>
         <span class="staff-bar__role" id="staff-role"></span>
         <div class="staff-bar__actions" id="staff-actions"></div>
       </div>
@@ -190,6 +231,6 @@
       </div>
     </form>
   </dialog>
-  <noscript><p class="noscript">FreshCut needs JavaScript to take orders. Please enable it, or call the shop.</p></noscript>
+  <noscript><p class="noscript">Chickit needs JavaScript to take orders. Please enable it, or call the shop.</p></noscript>
 </body>
 </html>

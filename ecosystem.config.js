@@ -2,12 +2,12 @@
 /**
  * PM2 process file for a VPS deployment (see README.md, "Deploy on an Ubuntu VPS").
  * Exactly one instance: SQLite and the new-order notifications assume a single process.
- * Secrets live in /home/freshcut/app/.env (chmod 600), read by Node's --env-file flag.
+ * Secrets live in /home/chickit/app/.env (chmod 600), read by Node's --env-file flag.
  */
 module.exports = {
   apps: [
     {
-      name: 'freshcut',
+      name: 'chickit',
       cwd: __dirname,
       script: 'src/server.js',
       node_args: '--env-file-if-exists=.env',

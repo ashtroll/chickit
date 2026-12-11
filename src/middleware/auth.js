@@ -16,13 +16,13 @@ function bearerToken(req) {
 }
 
 function createAuth(sessions) {
-  /** Admins may also perform butcher actions (they supervise the shop). */
+  /** Admins may also perform butcher actions (they supervise the shop). Riders have their own routes. */
   function requireRole(...roles) {
     return (req, _res, next) => {
       const session = sessions.verify(bearerToken(req));
       if (!session) return next(unauthorized('Your session has expired. Please log in again.'));
       if (!roles.includes(session.role)) return next(forbidden());
-      req.staff = { role: session.role, sessionId: session.id, expiresAt: session.expiresAt };
+      req.staff = { role: session.role, sessionId: session.id, riderId: session.riderId, riderName: session.riderName, expiresAt: session.expiresAt };
       return next();
     };
   }

@@ -1,5 +1,6 @@
 // Order confirmation + live tracking (#track/<token>). Polls every 5 s until the order is closed.
-import { el, $, api, formatINR, formatKg, formatTime, formatDateTime, createPoller, toast, PAYMENT_LABELS, JUST_PLACED_KEY, telHref } from './lib.js';
+import { el, $, api, formatINR, formatKg, formatTime, formatDateTime, createPoller, toast, withBusy, PAYMENT_LABELS, JUST_PLACED_KEY, telHref } from './lib.js';
+import { payForOrder } from './pay.js';
 
 const STAGES = [
   { key: 'placed', label: 'Order placed', hint: 'The shop has your order.' },
@@ -10,6 +11,36 @@ const STAGES = [
 
 let poller = null;
 let firstLoad = true;
+let currentShopPhone = '';
+
+/** Customers control marketing consent here (DPDP Act: withdrawing must be as easy as giving). */
+function offersBox(order, token, shopPhone) {
+  const on = Boolean(order.marketingConsent);
+  const button = el('button', {
+    type: 'button',
+    class: 'btn btn--outline btn--sm',
+    text: on ? 'Stop offers' : 'Send me offers',
+    onclick: async () => {
+      button.disabled = true;
+      try {
+        const result = await api(`/api/orders/${encodeURIComponent(token)}/marketing`, { method: 'POST', body: { marketingConsent: !on } });
+        order.marketingConsent = result.marketingConsent;
+        toast(result.marketingConsent ? 'You will get offers and new arrivals.' : 'Done. We will not send you offers.', 'success');
+        render(order, token, shopPhone);
+      } catch (err) {
+        toast(err.message, 'error', 5000);
+        button.disabled = false;
+      }
+    },
+  });
+  return el(
+    'section',
+    { class: 'track__section track__offers', 'aria-labelledby': 'track-offers-title' },
+    el('h2', { id: 'track-offers-title' }, 'Offers by SMS or WhatsApp'),
+    el('p', {}, on ? 'You get offers and new arrivals from the shop.' : 'You do not get offers from the shop.'),
+    button,
+  );
+}
 
 function timelineStep({ label, cls = '', at = null, hint = null, current = false }) {
   return el(
@@ -48,7 +79,82 @@ function timeline(order) {
   return el('ol', { class: 'timeline', 'aria-label': 'Order progress' }, steps);
 }
 
+/** The code the customer gives the rider at the door, on the same LED readout as the shop's scale. */
+function handover(code) {
+  return el(
+    'section',
+    { class: 'handover', 'aria-labelledby': 'handover-title' },
+    el('p', { class: 'handover__readout' }, el('span', { 'aria-hidden': 'true' }, code), el('span', { class: 'visually-hidden' }, code.split('').join(' '))),
+    el('h2', { class: 'handover__title', id: 'handover-title' }, 'Your delivery code'),
+    el('p', { class: 'handover__hint' }, 'Tell this code to the rider when your order arrives. They need it to hand over your order.'),
+  );
+}
+
+function riderCard(rider) {
+  return el(
+    'div',
+    { class: 'rider-card' },
+    el('p', {}, `${rider.firstName} is bringing your order`),
+    el('a', { class: 'btn btn--outline btn--sm', href: `tel:+91${rider.phone}` }, `Call ${rider.firstName}`),
+  );
+}
+
+const awaitingPayment = (order) => order.paymentMethod === 'online' && order.paymentStatus === 'pending' && !order.isClosed;
+
+/** Unpaid online order: the shop does not see it until it is paid. */
+function payBox(order, token) {
+  const button = el('button', {
+    type: 'button',
+    class: 'btn btn--primary btn--lg',
+    text: `Pay ${formatINR(order.total)} now`,
+    onclick: (event) =>
+      withBusy(event.currentTarget, async () => {
+        try {
+          const outcome = await payForOrder(token);
+          if (outcome === 'paid') {
+            toast('Payment received. The shop has your order.', 'success');
+            const fresh = await api(`/api/orders/${encodeURIComponent(token)}`, { retries: 1 });
+            render(fresh, token, currentShopPhone);
+          }
+        } catch (err) {
+          toast(err.message, 'error', 6000);
+        }
+      }),
+  });
+  return el(
+    'section',
+    { class: 'notice notice--warn track__section track__pay', 'aria-labelledby': 'track-pay-title' },
+    el('h2', { id: 'track-pay-title' }, 'Payment not completed'),
+    el('p', {}, 'Your order is saved but the shop starts only after payment. Unpaid orders are cancelled automatically after a while.'),
+    button,
+  );
+}
+
+/** What the customer needs to know about the money. */
+function paymentLine(order) {
+  if (order.paymentMethod !== 'online') {
+    return order.isClosed ? PAYMENT_LABELS[order.paymentMethod] : `Pay at delivery: ${PAYMENT_LABELS[order.paymentMethod]}`;
+  }
+  switch (order.paymentStatus) {
+    case 'pending': return 'To pay online';
+    case 'expired': return 'Not paid';
+    case 'refund_pending':
+    case 'refund_failed': return 'Paid online, refund in progress';
+    case 'refunded': return 'Paid online, refunded';
+    default: return 'Paid online';
+  }
+}
+
+function refundNotice(order) {
+  if (order.paymentStatus === 'refunded') return 'Your payment has been refunded in full. Banks usually take 5 to 7 working days to show it.';
+  if (order.paymentStatus === 'refund_pending' || order.paymentStatus === 'refund_failed') {
+    return 'A full refund of your payment has been started. Banks usually take 5 to 7 working days to show it.';
+  }
+  return null;
+}
+
 function heading(order, isNew) {
+  if (awaitingPayment(order)) return 'Complete your payment';
   if (order.stage === 'cancelled') return 'This order was cancelled';
   if (order.stage === 'delivered') return 'Delivered. Thank you!';
   return isNew ? 'Order placed!' : `Order ${order.orderNumber}`;
@@ -83,14 +189,27 @@ function render(order, token, shopPhone) {
   const isNew = firstLoad && sessionStorage.getItem(JUST_PLACED_KEY) === token;
 
   // replaceChildren() would print null as text, so drop the empty slots first.
+  currentShopPhone = shopPhone;
+  const unpaid = awaitingPayment(order);
+  const cancelText =
+    order.paymentStatus === 'expired'
+      ? 'The payment was not completed in time, so the order was cancelled. Nothing was charged.'
+      : order.cancelReason
+        ? `Reason from the shop: ${order.cancelReason}`
+        : 'The shop cancelled this order.';
+  const refund = refundNotice(order);
   const parts = [
-    isNew && order.stage === 'placed' ? el('p', { class: 'track__eyebrow' }, 'We have received your order') : null,
+    isNew && order.stage === 'placed' && !unpaid ? el('p', { class: 'track__eyebrow' }, 'We have received your order') : null,
     el('h1', { class: 'track__title' }, heading(order, isNew)),
     el('p', { class: 'track__meta' }, `Order ${order.orderNumber}, placed ${formatDateTime(order.createdAt)}`),
     order.stage === 'cancelled'
-      ? el('div', { class: 'notice notice--warn track__section' }, order.cancelReason ? `Reason from the shop: ${order.cancelReason}` : 'The shop cancelled this order.')
+      ? el('div', { class: 'notice notice--warn track__section' }, cancelText)
       : null,
-    timeline(order),
+    refund ? el('div', { class: 'notice track__section' }, refund) : null,
+    unpaid ? payBox(order, token) : null,
+    unpaid ? null : timeline(order),
+    order.rider ? riderCard(order.rider) : null,
+    order.deliveryCode && !unpaid ? handover(order.deliveryCode) : null,
     order.isClosed ? null : trackingLinkBox(`${location.origin}/#track/${token}`),
     el(
       'section',
@@ -108,7 +227,12 @@ function render(order, token, shopPhone) {
         { class: 'totals track__section' },
         el('div', {}, el('dt', {}, 'Subtotal'), el('dd', {}, formatINR(order.subtotal))),
         el('div', {}, el('dt', {}, 'Delivery'), el('dd', {}, order.deliveryFee ? formatINR(order.deliveryFee) : 'Free')),
-        el('div', { class: 'totals__grand' }, el('dt', {}, `Pay at delivery: ${PAYMENT_LABELS[order.paymentMethod]}`), el('dd', {}, formatINR(order.total))),
+        el('div', { class: 'totals__grand' }, el('dt', {}, paymentLine(order)), el('dd', {}, formatINR(order.total))),
+      ),
+      el(
+        'p',
+        { class: 'track__receipt' },
+        el('a', { class: 'btn btn--outline btn--sm', href: `/api/orders/${encodeURIComponent(token)}/receipt`, download: true }, 'Download receipt (PDF)'),
       ),
     ),
     el(
@@ -118,10 +242,12 @@ function render(order, token, shopPhone) {
       el('p', {}, el('strong', {}, order.customerName), ` (${order.phoneMasked})`),
       el('p', { class: 'pre-line' }, order.address),
       order.landmark ? el('p', {}, `Landmark: ${order.landmark}`) : null,
+      order.hasLocation ? el('p', {}, 'You shared your exact location with the rider.') : null,
     ),
     shopPhone && !order.isClosed
       ? el('p', { class: 'track__section' }, 'Need to change or cancel? Call the shop on ', el('a', { href: telHref(shopPhone) }, shopPhone), '.')
       : null,
+    offersBox(order, token, shopPhone),
     order.isClosed ? null : el('p', { class: 'track__poll', id: 'track-poll' }, 'This page updates by itself every few seconds.'),
   ];
   $('#track-root').replaceChildren(...parts.filter(Boolean));

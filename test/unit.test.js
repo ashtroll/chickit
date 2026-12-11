@@ -39,7 +39,7 @@ test('image signature detection', () => {
 
 test('upload paths only accept generated names', () => {
   assert.ok(safeUploadPath('/data/uploads', '0b9c3a5e-1d2f-4a6b-8c7d-9e0f1a2b3c4d.webp'));
-  for (const bad of ['../freshcut.db', '/etc/passwd', 'x.webp', '0b9c3a5e-1d2f-4a6b-8c7d-9e0f1a2b3c4d.webp/../../x', '']) {
+  for (const bad of ['../chickit.db', '/etc/passwd', 'x.webp', '0b9c3a5e-1d2f-4a6b-8c7d-9e0f1a2b3c4d.webp/../../x', '']) {
     assert.equal(safeUploadPath('/data/uploads', bad), null, bad);
   }
 });

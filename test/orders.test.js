@@ -17,7 +17,7 @@ test('1. a customer can place an order and receives a tracking token', async () 
   assert.equal(res.status, 201);
   const { order, trackingToken, replayed } = res.body.data;
   assert.equal(replayed, false);
-  assert.match(order.orderNumber, /^FC-[A-Z0-9]{6}$/);
+  assert.match(order.orderNumber, /^CK-[A-Z0-9]{6}$/);
   assert.equal(order.stage, 'placed');
   assert.ok(trackingToken.startsWith(`${order.orderNumber}.`));
   assert.equal(order.items[0].name, 'Curry cut');
