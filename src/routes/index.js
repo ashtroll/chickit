@@ -126,8 +126,8 @@ function createApiRouter({ config, services, auth }) {
         paymentTimeoutMinutes: config.paymentTimeoutMinutes,
         mapCenter: config.shopLat === null ? null : { lat: config.shopLat, lng: config.shopLng },
         mapProvider: config.googleMapsKey ? 'google' : 'osm',
-        // Neighbourhoods the shop delivers to. Empty: zones are not in use.
-        areas: zones.servedAreas(),
+        // Outlines of the zones the shop delivers to (no names). Empty: zones are not in use.
+        deliveryArea: zones.deliveryArea(),
       },
     });
   });

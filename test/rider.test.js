@@ -110,7 +110,7 @@ test('before pickup a rider sees the area and items only, never name, phone or a
   assert.equal(card.pincode, '560038');
   assert.equal(card.landmark, 'Opposite the temple');
   assert.equal(card.totalKg, 1);
-  assert.deepEqual(Object.keys(card).sort(), ['areaName', 'id', 'items', 'landmark', 'orderNumber', 'pincode', 'readyAt', 'totalKg', 'zone']);
+  assert.deepEqual(Object.keys(card).sort(), ['id', 'items', 'landmark', 'orderNumber', 'pincode', 'readyAt', 'totalKg', 'zone']);
   const text = JSON.stringify(res.body.data.ready);
   assert.ok(!text.includes('Private Person') && !text.includes('9812345678') && !text.includes('Lake View'));
 });
@@ -354,7 +354,7 @@ test('migration 4 keeps existing sessions, history and orders, and gives every o
     db3.prepare("INSERT INTO order_status_history (order_id, to_status, actor_role, created_at) VALUES (1, 'placed', 'customer', ?)").run(now);
 
     runMigrations(db3, null);
-    assert.deepEqual(db3.prepare('SELECT version FROM schema_migrations ORDER BY version').pluck().all(), [1, 2, 3, 4, 5, 6, 7]);
+    assert.deepEqual(db3.prepare('SELECT version FROM schema_migrations ORDER BY version').pluck().all(), [1, 2, 3, 4, 5, 6, 7, 8]);
     assert.equal(db3.prepare('SELECT role FROM staff_sessions').pluck().get(), 'butcher');
     assert.equal(db3.prepare('SELECT COUNT(*) FROM order_status_history').pluck().get(), 1);
     assert.match(db3.prepare('SELECT delivery_code FROM orders').pluck().get(), /^\d{4}$/);

@@ -281,12 +281,24 @@
 .trip-setting { display: flex; flex-wrap: wrap; gap: 0.75rem 1.5rem; align-items: center; justify-content: space-between; margin-bottom: 1.25rem; padding: 1rem 1.1rem; background: var(--paper-bright); border: 1.5px solid var(--rule); border-radius: var(--radius-lg); }
 .trip-setting .segmented { margin: 0; }
 .trip-setting .segmented__btn { min-width: 48px; }
-.zone-form { display: grid; gap: 1rem; margin-bottom: 1.25rem; padding: 1.1rem; background: var(--paper-bright); border: 1.5px solid var(--ink); border-radius: var(--radius-lg); }
-.zone-form__grid { display: grid; gap: 1rem; }
-.zone-form__side { display: grid; gap: 1rem; align-content: start; }
-.zone-form > .btn { justify-self: start; }
-@media (min-width: 760px) { .zone-form__grid { grid-template-columns: minmax(0, 1fr) minmax(0, 1.4fr); } }
-.zone-edit { display: grid; gap: 1rem; }
+.zone-editor { display: grid; margin-bottom: 1.5rem; background: var(--paper-bright); border: 1.5px solid var(--ink); border-radius: var(--radius-lg); overflow: hidden; }
+.zone-editor__map-wrap { position: relative; min-height: 340px; border-bottom: 1.5px solid var(--ink); }
+/* isolation keeps Leaflet's own z-indexes (400+) inside the map, under the sticky header and toasts. */
+.zone-editor__map { position: absolute; inset: 0; background: var(--surface); isolation: isolate; z-index: 0; }
+.zone-editor__side { display: grid; gap: 1rem; align-content: start; padding: 1.1rem; }
+.zone-editor__drawing { display: grid; gap: 0.5rem; padding: 0.75rem 0.85rem; background: var(--paper); border-radius: var(--radius); }
+.zone-editor__count { font-weight: 700; }
+@media (min-width: 900px) {
+  .zone-editor { grid-template-columns: minmax(0, 1.7fr) minmax(300px, 1fr); }
+  .zone-editor__map-wrap { min-height: 560px; border-bottom: 0; border-right: 1.5px solid var(--ink); }
+}
+.zone-editor .leaflet-container { cursor: crosshair; font: inherit; }
+.zone-corner { background: #fff; border: 3px solid var(--ink); border-radius: 50%; box-shadow: 0 1px 4px rgba(0, 0, 0, 0.35); cursor: grab; }
+.zone-corner--first { background: var(--ink); border-color: #fff; }
+.zone-label { background: rgba(255, 255, 255, 0.88); border: 0; box-shadow: none; font-weight: 800; font-size: 0.8rem; color: var(--ink); padding: 0.1rem 0.4rem; }
+.zone-label::before { display: none; }
+.zone-shop { fill: var(--ink); fill-opacity: 1; stroke: #fff; stroke-width: 3; }
+.zone-numbers-title { margin: 0.5rem 0 0.75rem; }
 .swatches { border: 0; margin: 0; padding: 0; display: flex; flex-wrap: wrap; gap: 0.5rem; }
 .swatches legend { font-weight: 700; margin-bottom: 0.4rem; padding: 0; }
 .swatches .field__error { flex-basis: 100%; }
@@ -295,6 +307,5 @@
 .swatch:has(input:checked) { box-shadow: 0 0 0 3px var(--paper-bright), 0 0 0 5px var(--ink); }
 .swatch:has(input:checked)::after { content: ''; position: absolute; left: 14px; top: 9px; width: 10px; height: 17px; border: solid #fff; border-width: 0 3px 3px 0; transform: rotate(45deg); }
 .swatch:has(input:focus-visible) { outline: 3px solid var(--accent); outline-offset: 4px; }
-.data-table--zones { min-width: 820px; }
-.data-table--zones .zone-areas { max-width: 22rem; color: var(--ink-soft); }
+.data-table--zones { min-width: 640px; }
 .data-table--zones tr.is-off th, .data-table--zones tr.is-off td { opacity: 0.6; }

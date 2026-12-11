@@ -23,7 +23,8 @@ const TILE_URL = 'https://tile.openstreetmap.org/{z}/{x}/{y}.png';
 const ATTRIBUTION = '&copy; <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener">OpenStreetMap</a>';
 
 let leafletPromise = null;
-function loadLeaflet() {
+/** Leaflet, loaded on first use (also used by the admin's zone editor). */
+export function loadLeaflet() {
   if (window.L) return Promise.resolve(window.L);
   if (!leafletPromise) {
     leafletPromise = new Promise((resolve, reject) => {
@@ -40,7 +41,7 @@ function loadLeaflet() {
   return leafletPromise;
 }
 
-async function osmMap(canvas, start) {
+async function osmMap(canvas, start, { serviceArea = [] } = {}) {
   const L = await loadLeaflet();
   const motion = !reducedMotion();
   const map = L.map(canvas, {
@@ -55,6 +56,8 @@ async function osmMap(canvas, start) {
   });
   map.attributionControl.setPrefix(false);
   L.tileLayer(TILE_URL, { maxZoom: 19, attribution: ATTRIBUTION }).addTo(map);
+  // Where the shop delivers, lightly shaded: one outline per zone, no names.
+  for (const outline of serviceArea) L.polygon(outline, { className: 'map-service', interactive: false }).addTo(map);
   map.setView([start.lat, start.lng], Math.min(start.zoom, 18));
   // The dialog was laid out before the map existed; measure again.
   requestAnimationFrame(() => map.invalidateSize());
@@ -220,8 +223,9 @@ function findMe() {
  *   current:    an existing pin to start from
  *   areaCenter: { lat, lng } of the shop, used when nothing better is known
  *   provider:   'google' or 'osm' (from /api/config)
+ *   serviceArea: zone outlines ([[lat, lng], ...] each) to shade on the map
  */
-export async function pickLocation({ current = null, areaCenter = null, provider = 'osm' } = {}) {
+export async function pickLocation({ current = null, areaCenter = null, provider = 'osm', serviceArea = [] } = {}) {
   const dialog = $('#map-dialog');
   const opener = document.activeElement;
   dialog.showModal();
@@ -239,7 +243,7 @@ export async function pickLocation({ current = null, areaCenter = null, provider
 
   let opened = null;
   try {
-    opened = provider === 'google' ? await googleMap(canvas, start).catch(() => osmMap(canvas, start)) : await osmMap(canvas, start);
+    opened = provider === 'google' ? await googleMap(canvas, start).catch(() => osmMap(canvas, start, { serviceArea })) : await osmMap(canvas, start, { serviceArea });
   } catch {
     opened = null;
   }
@@ -260,7 +264,7 @@ export async function pickLocation({ current = null, areaCenter = null, provider
       opened.remove();
       map = null;
       try {
-        map = await osmMap(canvas, view ? { ...view[0], zoom: view[1] } : start);
+        map = await osmMap(canvas, view ? { ...view[0], zoom: view[1] } : start, { serviceArea });
         setStatus('Showing the basic map. Move it until the pin sits on your door.');
       } catch {
         setStatus('The map could not load. Check your internet connection, or order with your address only.');

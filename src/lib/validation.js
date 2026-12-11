@@ -12,8 +12,7 @@ const PAYMENT_METHODS = Object.freeze(['online', 'cod', 'upi_on_delivery']);
 const MAX_ITEMS_PER_ORDER = 20;
 const MAX_HALF_KG_UNITS = 40; // 20 kg of any one product per order
 const MAX_PRICE_RUPEES = 100000;
-const AREA_MAX = 60;
-const MAX_AREAS_PER_ZONE = 100;
+const MAX_ZONE_CORNERS = 200;
 
 /** Collapse whitespace and strip control characters from free text. */
 function cleanText(value) {
@@ -114,8 +113,6 @@ function validateOrderInput(body, { paymentMethods = PAYMENT_METHODS } = {}) {
   });
   const landmark = optionalText(errors, 'landmark', body.landmark, { max: 100, label: 'Landmark' });
   const notes = optionalText(errors, 'notes', body.notes, { max: 200, label: 'Note', multiline: true });
-  // Neighbourhood picked from the shop's list; the order service checks it is served.
-  const area = optionalText(errors, 'area', body.area, { max: AREA_MAX, label: 'Area' });
 
   let pincode = '';
   if (body.pincode !== undefined && body.pincode !== null && body.pincode !== '') {
@@ -160,7 +157,7 @@ function validateOrderInput(body, { paymentMethods = PAYMENT_METHODS } = {}) {
   const marketingConsent = body.marketingConsent === true;
   const location = validateLocation(errors, body.location);
 
-  return finish(errors, { customerName, phone, address, landmark, pincode, area, notes, paymentMethod, items, marketingConsent, location });
+  return finish(errors, { customerName, phone, address, landmark, pincode, notes, paymentMethod, items, marketingConsent, location });
 }
 
 /**
@@ -313,8 +310,8 @@ function validateRiderInput(body, { partial = false } = {}) {
 }
 
 /**
- * Admin adds a zone (all fields) or edits one (partial). `areas` arrives as a
- * list or as text with one neighbourhood per line or comma; duplicates are dropped.
+ * Admin adds a zone (all fields) or edits one (partial). `boundary` is the
+ * zone drawn on the map: [[lat, lng], ...], at least 3 corners, all in India.
  */
 function validateZoneInput(body, { partial = false, colors = [] } = {}) {
   assertObject(body);
@@ -329,25 +326,16 @@ function validateZoneInput(body, { partial = false, colors = [] } = {}) {
     if (!colors.includes(body.color)) errors.color = 'Choose a colour.';
     else out.color = body.color;
   }
-  if (!partial || has('areas')) {
-    const raw = Array.isArray(body.areas) ? body.areas : typeof body.areas === 'string' ? body.areas.split(/[\n,]/) : null;
-    if (!raw) {
-      errors.areas = 'List the neighbourhoods in this zone.';
-    } else {
-      const seen = new Map();
-      for (const item of raw) {
-        const name = typeof item === 'string' ? cleanText(item) : null;
-        if (!name) continue;
-        if (name.length < 2 || name.length > AREA_MAX || !/\p{L}/u.test(name)) {
-          errors.areas = `"${String(item).trim().slice(0, AREA_MAX)}" is not a neighbourhood name (2 to ${AREA_MAX} characters, with letters).`;
-          break;
-        }
-        if (!seen.has(name.toLowerCase())) seen.set(name.toLowerCase(), name);
-      }
-      if (!errors.areas && !seen.size) errors.areas = 'Add at least one neighbourhood.';
-      else if (seen.size > MAX_AREAS_PER_ZONE) errors.areas = `A zone can have at most ${MAX_AREAS_PER_ZONE} neighbourhoods.`;
-      out.areas = [...seen.values()];
-    }
+  if (!partial || has('boundary')) {
+    const corners = Array.isArray(body.boundary) ? body.boundary : null;
+    const isNum = (n) => typeof n === 'number' && Number.isFinite(n);
+    const valid =
+      corners &&
+      corners.every((c) => Array.isArray(c) && c.length === 2 && isNum(c[0]) && isNum(c[1]) && c[0] >= 6 && c[0] <= 37.5 && c[1] >= 68 && c[1] <= 97.5);
+    if (!valid) errors.boundary = 'Draw the zone on the map.';
+    else if (corners.length < 3) errors.boundary = 'Tap at least 3 corners on the map to draw the zone.';
+    else if (corners.length > MAX_ZONE_CORNERS) errors.boundary = `A zone can have at most ${MAX_ZONE_CORNERS} corners.`;
+    else out.boundary = corners.map(([lat, lng]) => [Math.round(lat * 1e6) / 1e6, Math.round(lng * 1e6) / 1e6]);
   }
   if (partial && has('isActive')) {
     const v = parseBoolean(body.isActive);

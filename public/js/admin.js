@@ -1,6 +1,7 @@
 // Admin panel (#admin): sales overview, searchable order history, customers,
 // riders, delivery zones and product management.
-import { el, $, formatINR, formatKg, formatDateTime, createPoller, toast, confirmDialog, withBusy, showFieldErrors, paymentSummary } from './lib.js';
+import { el, $, api, formatINR, formatKg, formatDateTime, createPoller, toast, confirmDialog, withBusy, showFieldErrors, paymentSummary } from './lib.js';
+import { loadLeaflet } from './mappin.js';
 import { getToken, staffApi, renderLogin, setStaffBar, logoutButton, tabBar, statusBadge, setConnectionBanner, receiptButton, downloadFile, zoneTag, STATUS_LABEL } from './staff-common.js';
 
 const ROLE = 'admin';
@@ -891,14 +892,21 @@ function renderRidersTab() {
 }
 
 // ---------------- Zones ----------------
+// Zones are drawn on the map: tap the corners in order around the area. The
+// customer's door pin decides the zone at checkout, so customers never choose.
+let lastZones = [];
+let shopCenter = null;
+let editor = null; // { map, L, layers, points, editing } while the Zones tab is open
+let zoneRender = 0; // each opening of the Zones tab; a slower, older one must not build the map
+
 /** Colour picker: one radio per palette colour, shown as a swatch. */
-function colorField(prefix, selected) {
+function colorField(prefix, selected, onPick) {
   return el(
     'fieldset',
     { class: 'swatches', 'aria-describedby': `${prefix}color-error` },
     el('legend', {}, 'Colour'),
     zoneColors.map((color, i) => {
-      const input = el('input', { type: 'radio', name: 'color', value: color, id: `${prefix}color-${i}`, checked: color === selected });
+      const input = el('input', { type: 'radio', name: 'color', value: color, id: `${prefix}color-${i}`, checked: color === selected, onchange: () => onPick?.(color) });
       const swatch = el('label', { class: 'swatch', for: `${prefix}color-${i}` }, input, el('span', { class: 'visually-hidden' }, `Colour ${i + 1}`));
       swatch.style.setProperty('--zone', color);
       return swatch;
@@ -907,58 +915,155 @@ function colorField(prefix, selected) {
   );
 }
 
-function areasField(prefix, areas = []) {
-  return el(
-    'div',
-    { class: 'field' },
-    el('label', { for: `${prefix}areas` }, 'Neighbourhoods'),
-    el('textarea', { id: `${prefix}areas`, name: 'areas', rows: 4, 'aria-describedby': `${prefix}areas-hint ${prefix}areas-error` }, areas.join('\n')),
-    el('p', { class: 'field__hint', id: `${prefix}areas-hint` }, 'One per line. Customers choose from these at checkout, so use the names people know.'),
-    el('p', { class: 'field__error', id: `${prefix}areas-error` }),
-  );
+/** Other zones, faded, so a new zone can be drawn right up to its neighbours. */
+function drawOtherZones() {
+  const { L, map, layers } = editor;
+  layers.others.clearLayers();
+  for (const z of lastZones) {
+    if (z.id === editor.editing?.id || z.boundary.length < 3) continue;
+    L.polygon(z.boundary, { color: z.color, weight: 2, fillOpacity: z.isActive ? 0.18 : 0.05, dashArray: z.isActive ? null : '6 6', interactive: false })
+      .bindTooltip(z.isActive ? z.name : `${z.name} (off)`, { permanent: true, direction: 'center', className: 'zone-label' })
+      .addTo(layers.others);
+  }
+  map.invalidateSize();
 }
 
-function zoneForm() {
-  const alertBox = el('p', { class: 'form-alert', role: 'alert', hidden: true });
-  const submit = el('button', { type: 'submit', class: 'btn btn--primary' }, 'Add zone');
+/** The zone being drawn: its outline and a draggable handle on every corner. */
+function drawShape() {
+  const { L, layers, points } = editor;
+  const color = $('#zone-editor input[name="color"]:checked')?.value || zoneColors[0];
+  layers.shape.clearLayers();
+  if (points.length >= 3) L.polygon(points, { color, weight: 3, fillOpacity: 0.25 }).addTo(layers.shape);
+  else if (points.length === 2) L.polyline(points, { color, weight: 3 }).addTo(layers.shape);
+  points.forEach((p, i) => {
+    const handle = L.marker(p, {
+      draggable: true,
+      keyboard: false,
+      icon: L.divIcon({ className: `zone-corner${i === 0 ? ' zone-corner--first' : ''}`, iconSize: [20, 20] }),
+    });
+    handle.on('drag', (e) => {
+      const { lat, lng } = e.target.getLatLng();
+      points[i] = [lat, lng];
+      layers.shape.eachLayer((layer) => layer.setLatLngs && !(layer instanceof L.Marker) && layer.setLatLngs(points));
+    });
+    handle.on('dragend', drawShape);
+    handle.addTo(layers.shape);
+  });
+  const count = $('#zone-corner-count');
+  if (count) {
+    count.textContent = points.length
+      ? `${points.length} ${points.length === 1 ? 'corner' : 'corners'}${points.length < 3 ? `: tap ${3 - points.length} more to make an area` : ''}`
+      : 'Tap the map to place the first corner.';
+  }
+  $('#zone-undo').disabled = !points.length;
+  $('#zone-clear').disabled = !points.length;
+}
+
+function fitZones() {
+  const { L, map } = editor;
+  const all = lastZones.filter((z) => z.boundary.length >= 3).flatMap((z) => z.boundary);
+  if (all.length) map.fitBounds(L.latLngBounds(all), { padding: [30, 30] });
+  else if (shopCenter) map.setView([shopCenter.lat, shopCenter.lng], 13);
+  else map.setView([22.5, 79], 5);
+}
+
+/** Loads a zone into the editor (or a blank one to add). */
+function startEditing(zone = null) {
+  editor.editing = zone;
+  editor.points = zone ? zone.boundary.map((p) => [...p]) : [];
+  const form = $('#zone-editor');
+  form.reset();
+  showFieldErrors(form, {}, 'z-');
+  $('#zone-editor .form-alert').hidden = true;
+  $('#zone-editor-title').textContent = zone ? `Edit ${zone.name}` : 'Add a zone';
+  $('#z-name').value = zone ? zone.name : '';
   const used = new Set(lastZones.map((z) => z.color));
+  const color = zone ? zone.color : zoneColors.find((c) => !used.has(c)) || zoneColors[0];
+  for (const input of form.querySelectorAll('input[name="color"]')) input.checked = input.value === color;
+  $('#zone-save').textContent = zone ? 'Save zone' : 'Add zone';
+  $('#zone-cancel').hidden = !zone;
+  drawOtherZones();
+  drawShape();
+  if (zone) editor.map.fitBounds(editor.L.latLngBounds(zone.boundary), { padding: [40, 40] });
+}
+
+function zoneEditor() {
+  const alertBox = el('p', { class: 'form-alert', role: 'alert', hidden: true });
+  const save = el('button', { type: 'submit', class: 'btn btn--primary', id: 'zone-save' }, 'Add zone');
   const form = el(
     'form',
-    { class: 'zone-form', novalidate: true, 'aria-labelledby': 'zone-form-title' },
-    el('h3', { class: 'panel-subtitle', id: 'zone-form-title' }, 'Add a zone'),
-    alertBox,
+    { class: 'zone-editor', id: 'zone-editor', novalidate: true, 'aria-labelledby': 'zone-editor-title' },
+    el('div', { class: 'zone-editor__map-wrap' }, el('div', { class: 'zone-editor__map', id: 'zone-map', role: 'application', 'aria-label': 'Zone map. Tap to place corners; drag a corner to move it.' })),
     el(
       'div',
-      { class: 'zone-form__grid' },
+      { class: 'zone-editor__side' },
+      el('h3', { class: 'panel-subtitle', id: 'zone-editor-title' }, 'Add a zone'),
+      el('p', { class: 'field__hint' }, 'Tap the map at each corner of the area, going round it in order. Drag a corner to move it. Zones may share an edge; where two overlap, the smaller zone gets the order.'),
+      alertBox,
+      textField('z-name', 'name', 'Zone name', { maxlength: 40, autocomplete: 'off', required: true, placeholder: 'e.g. Civil Lines' }),
+      colorField('z-', zoneColors[0], () => drawShape()),
       el(
         'div',
-        { class: 'zone-form__side' },
-        textField('z-name', 'name', 'Zone name', { maxlength: 40, autocomplete: 'off', required: true, placeholder: 'e.g. Civil Lines' }),
-        colorField('z-', zoneColors.find((c) => !used.has(c)) || zoneColors[0]),
+        { class: 'zone-editor__drawing' },
+        el('p', { id: 'zone-corner-count', class: 'zone-editor__count', 'aria-live': 'polite' }),
+        el('div', { class: 'cell-actions' },
+          el('button', { type: 'button', class: 'btn btn--outline btn--sm', id: 'zone-undo', text: 'Undo last corner', onclick: () => { editor.points.pop(); drawShape(); } }),
+          el('button', { type: 'button', class: 'btn btn--ghost btn--sm', id: 'zone-clear', text: 'Start again', onclick: () => { editor.points = []; drawShape(); } }),
+        ),
+        el('p', { class: 'field__error', id: 'z-boundary-error' }),
       ),
-      areasField('z-'),
+      el('div', { class: 'cell-actions' }, save, el('button', { type: 'button', class: 'btn btn--ghost', id: 'zone-cancel', hidden: true, text: 'Cancel', onclick: () => { startEditing(null); fitZones(); } })),
     ),
-    submit,
   );
   form.addEventListener('submit', async (event) => {
     event.preventDefault();
     alertBox.hidden = true;
-    const body = Object.fromEntries(new FormData(form));
-    await withBusy(submit, async () => {
+    const body = {
+      name: $('#z-name').value,
+      color: form.querySelector('input[name="color"]:checked')?.value,
+      boundary: editor.points,
+    };
+    const editing = editor.editing;
+    await withBusy(save, async () => {
       try {
-        const zone = await call('/api/admin/zones', { method: 'POST', body });
-        toast(`${zone.name} added. Customers can now choose ${zone.areas.length === 1 ? zone.areas[0] : `its ${zone.areas.length} neighbourhoods`} at checkout.`, 'success', 6000);
-        renderZonesTab();
+        const zone = editing
+          ? await call(`/api/admin/zones/${editing.id}`, { method: 'PATCH', body })
+          : await call('/api/admin/zones', { method: 'POST', body });
+        toast(editing ? `${zone.name} saved.` : `${zone.name} added. Orders pinned inside it now go to this zone.`, 'success', 6000);
+        await loadZones();
+        startEditing(null);
+        fitZones();
       } catch (err) {
         if (err.status === 401) return;
         const first = showFieldErrors(form, err.details || {}, 'z-');
-        alertBox.textContent = err.message;
+        const problems = Object.values(err.details || {});
+        alertBox.textContent = problems.length === 1 ? problems[0] : err.message;
         alertBox.hidden = false;
-        first?.focus();
+        (first || $('#z-name')).focus();
       }
     });
   });
   return form;
+}
+
+async function mountZoneMap(run) {
+  const L = await loadLeaflet();
+  if (run !== zoneRender || currentTab !== 'zones' || !$('#zone-map')) return;
+  const map = L.map('zone-map', { maxZoom: 19, minZoom: 4 });
+  map.attributionControl.setPrefix(false);
+  L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png', {
+    maxZoom: 19,
+    attribution: '&copy; <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener">OpenStreetMap</a>',
+  }).addTo(map);
+  editor = { L, map, layers: { others: L.layerGroup().addTo(map), shape: L.layerGroup().addTo(map) }, points: [], editing: null };
+  map.on('click', (e) => {
+    editor.points.push([e.latlng.lat, e.latlng.lng]);
+    $('#z-boundary-error').textContent = '';
+    drawShape();
+  });
+  if (shopCenter) L.circleMarker([shopCenter.lat, shopCenter.lng], { radius: 6, className: 'zone-shop', interactive: false }).bindTooltip('Shop', { direction: 'top' }).addTo(map);
+  fitZones(); // the map needs a view before any zone outline is drawn on it
+  startEditing(null);
 }
 
 /** Orders a rider may carry at once. */
@@ -976,7 +1081,7 @@ function tripSetting(current) {
           try {
             const saved = await call('/api/admin/settings', { method: 'PATCH', body: { tripMaxOrders: n } });
             toast(saved.tripMaxOrders === 1 ? 'Riders now take one order at a time.' : `Riders can now take up to ${saved.tripMaxOrders} orders in one trip.`, 'success', 5000);
-            renderZonesTab();
+            $('#zone-settings').replaceChildren(tripSetting(saved.tripMaxOrders));
           } catch (err) {
             if (err.status !== 401) toast(err.message, 'error', 5000);
           }
@@ -992,40 +1097,13 @@ function tripSetting(current) {
   );
 }
 
-function editZone(zone) {
-  const name = el('input', { id: 'ze-name', name: 'name', maxlength: 40, value: zone.name, 'aria-describedby': 'ze-name-error' });
-  const body = el(
-    'div',
-    { class: 'zone-edit' },
-    el('div', { class: 'field' }, el('label', { for: 'ze-name' }, 'Zone name'), name, el('p', { class: 'field__error', id: 'ze-name-error' })),
-    colorField('ze-', zone.color),
-    areasField('ze-', zone.areas),
-  );
-  confirmDialog({
-    title: `Edit ${zone.name}`,
-    body,
-    confirmLabel: 'Save zone',
-    onConfirm: async () => {
-      const color = body.querySelector('input[name="color"]:checked')?.value;
-      try {
-        await call(`/api/admin/zones/${zone.id}`, { method: 'PATCH', body: { name: name.value, color, areas: body.querySelector('textarea').value } });
-        toast(`${name.value.trim()} saved.`, 'success');
-        loadZones();
-        return null;
-      } catch (err) {
-        if (err.status === 401) return null;
-        return err.message;
-      }
-    },
-  });
-}
-
 function switchZone(zone) {
   const update = async (isActive) => {
     try {
       await call(`/api/admin/zones/${zone.id}`, { method: 'PATCH', body: { isActive } });
-      toast(isActive ? `${zone.name} is back on: customers can choose its areas again.` : `${zone.name} is off: its areas are no longer offered at checkout.`, 'success', 6000);
-      loadZones();
+      toast(isActive ? `${zone.name} is back on: orders pinned there are accepted again.` : `${zone.name} is off: orders pinned there are no longer accepted.`, 'success', 6000);
+      await loadZones();
+      if (editor) drawOtherZones();
       return null;
     } catch (err) {
       return err.status === 401 ? null : err.message;
@@ -1037,19 +1115,17 @@ function switchZone(zone) {
   }
   confirmDialog({
     title: `Stop delivering to ${zone.name}?`,
-    body: `Customers in ${zone.areas.join(', ')} can no longer order. Orders already placed are not affected, and you can switch the zone back on at any time.`,
+    body: `Customers whose door is inside ${zone.name} can no longer order (unless another zone covers it). Orders already placed are not affected, and you can switch the zone back on at any time.`,
     confirmLabel: 'Switch off',
     danger: true,
     onConfirm: () => update(false),
   });
 }
 
-let lastZones = [];
-
 function renderZoneTable(host, zones) {
   if (!zones.length) {
     host.replaceChildren(
-      el('p', { class: 'empty-state' }, 'No zones yet, so customers can order from anywhere and riders see one list. Add your first zone above: once a zone exists, customers must choose a listed area to order.'),
+      el('p', { class: 'empty-state' }, 'No zones yet, so customers can order from anywhere and riders see one list. Once you add a zone, customers must pin their door inside a zone to order.'),
     );
     return;
   }
@@ -1058,7 +1134,6 @@ function renderZoneTable(host, zones) {
       'tr',
       { class: z.isActive ? '' : 'is-off' },
       el('th', { scope: 'row' }, zoneTag(z), z.isActive ? null : el('p', { class: 'cell-note' }, 'Switched off')),
-      el('td', { class: 'zone-areas' }, z.areas.join(', ')),
       el('td', { class: 'num' }, String(z.orders)),
       el('td', { class: 'num' }, String(z.delivered)),
       el('td', { class: 'num nowrap' }, formatINR(z.revenue)),
@@ -1069,7 +1144,18 @@ function renderZoneTable(host, zones) {
         el(
           'div',
           { class: 'cell-actions' },
-          el('button', { type: 'button', class: 'btn btn--ghost btn--sm', text: 'Edit', 'aria-label': `Edit ${z.name}`, onclick: () => editZone(z) }),
+          el('button', {
+            type: 'button',
+            class: 'btn btn--ghost btn--sm',
+            text: 'Edit',
+            'aria-label': `Edit ${z.name} on the map`,
+            onclick: () => {
+              if (!editor) return;
+              startEditing(z);
+              $('#zone-editor').scrollIntoView({ behavior: window.matchMedia('(prefers-reduced-motion: reduce)').matches ? 'auto' : 'smooth', block: 'start' });
+              $('#z-name').focus({ preventScroll: true });
+            },
+          }),
           el('button', { type: 'button', class: z.isActive ? 'btn btn--ghost btn--sm' : 'btn btn--outline btn--sm', text: z.isActive ? 'Switch off' : 'Switch on', 'aria-label': `${z.isActive ? 'Switch off' : 'Switch on'} ${z.name}`, onclick: () => switchZone(z) }),
         ),
       ),
@@ -1082,7 +1168,7 @@ function renderZoneTable(host, zones) {
       el(
         'table',
         { class: 'data-table data-table--zones' },
-        el('thead', {}, el('tr', {}, ['Zone', 'Neighbourhoods', 'Orders', 'Delivered', 'Sales', 'Avg. time', ''].map((h) => el('th', { scope: 'col' }, h)))),
+        el('thead', {}, el('tr', {}, ['Zone', 'Orders', 'Delivered', 'Sales', 'Avg. time', ''].map((h) => el('th', { scope: 'col' }, h)))),
         el('tbody', {}, rows),
       ),
     ),
@@ -1139,19 +1225,34 @@ function zoneRangeFilters() {
   );
 }
 
+function closeZoneMap() {
+  editor?.map.remove();
+  editor = null;
+}
+
 async function renderZonesTab() {
+  const run = ++zoneRender;
+  closeZoneMap();
   panel().replaceChildren(
     el('h2', { class: 'panel-title' }, 'Zones'),
-    el('p', { class: 'panel-lede' }, 'A zone is a group of neighbourhoods one rider can cover in a single trip. Customers choose their neighbourhood at checkout, and riders take a zone\'s ready orders together.'),
+    el('p', { class: 'panel-lede' }, 'Draw each area one rider can cover in a single trip. A customer\'s door pin decides their zone, and riders take a zone\'s ready orders together.'),
     el('div', { id: 'zone-settings' }),
     el('div', { id: 'zone-form-host' }),
+    el('h3', { class: 'panel-subtitle zone-numbers-title' }, 'Orders by zone'),
     zoneRangeFilters(),
     el('div', { id: 'zone-results', 'aria-live': 'polite' }, el('p', { class: 'empty-state' }, 'Loading…')),
   );
-  const data = await loadZones();
-  if (!data || currentTab !== 'zones') return;
+  const [data, config] = await Promise.all([loadZones(), api('/api/config').catch(() => null)]);
+  if (!data || run !== zoneRender || currentTab !== 'zones') return;
+  shopCenter = config?.mapCenter || null;
   $('#zone-settings').replaceChildren(tripSetting(data.tripMaxOrders));
-  $('#zone-form-host').replaceChildren(zoneForm());
+  $('#zone-form-host').replaceChildren(zoneEditor());
+  try {
+    await mountZoneMap(run);
+  } catch (err) {
+    console.error('zone map', err);
+    $('#zone-map').replaceChildren(el('p', { class: 'notice notice--error' }, 'The map could not load. Check the connection and open this tab again.'));
+  }
 }
 
 // ---------------- Lifecycle ----------------
@@ -1163,6 +1264,7 @@ function onExpired() {
 
 function selectTab(id) {
   currentTab = id;
+  closeZoneMap(); // the zone map is rebuilt when the Zones tab opens again
   dashPoller?.stop();
   dashPoller = null;
   if (id === 'overview') {
@@ -1196,5 +1298,6 @@ export function stopAdmin() {
   dashPoller?.stop();
   dashPoller = null;
   clearTimeout(searchTimer);
+  closeZoneMap();
   setConnectionBanner('online');
 }

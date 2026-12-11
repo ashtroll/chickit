@@ -1,6 +1,7 @@
 // Customer storefront: catalogue, cart drawer and checkout.
 import { takePayment } from './pay.js';
 import { pickLocation } from './mappin.js';
+import { insideAny } from './geo.js';
 import { el, $, api, ApiError, formatINR, formatKg, uuid, toast, withBusy, showFieldErrors, JUST_PLACED_KEY, telHref } from './lib.js';
 
 const CART_KEY = 'chickit.cart.v1';
@@ -347,7 +348,7 @@ function renderReorder() {
 }
 
 // ---------------- Saved delivery details ----------------
-const SAVED_FIELDS = ['customerName', 'phone', 'address', 'area', 'landmark', 'pincode'];
+const SAVED_FIELDS = ['customerName', 'phone', 'address', 'landmark', 'pincode'];
 function restoreDetails() {
   let saved = null;
   try {
@@ -357,7 +358,6 @@ function restoreDetails() {
   }
   if (!saved || typeof saved !== 'object') return;
   const form = $('#checkout-form');
-  // A saved area the shop no longer serves matches no option, so the list stays on "Choose your area".
   for (const name of SAVED_FIELDS) {
     if (typeof saved[name] === 'string' && !form.elements[name].value) form.elements[name].value = saved[name].slice(0, 300);
   }
@@ -491,26 +491,12 @@ function showCheckoutStep() {
 }
 
 // ---------------- Checkout ----------------
-// The shop's delivery areas. With none set up, the field stays hidden and is not needed.
-const NOT_LISTED = 'not-listed';
+// Delivery zones: the shop draws them on the map and the door pin decides which
+// one an order belongs to. With no zones, the pin stays optional.
+const zonesInUse = () => (state.config.deliveryArea || []).length > 0;
+const delivers = (location) => insideAny(location, state.config.deliveryArea || []);
 const notServedMessage = () =>
-  `Sorry, we don't deliver to your area yet.${state.config.shopPhone ? ` Call ${state.config.shopPhone} to check.` : ''}`;
-
-function applyAreas() {
-  const areas = state.config.areas || [];
-  const select = $('#c-area');
-  $('#area-field').hidden = !areas.length;
-  select.required = areas.length > 0;
-  select.replaceChildren(
-    el('option', { value: '' }, 'Choose your area'),
-    ...areas.map((name) => el('option', { value: name }, name)),
-    areas.length ? el('option', { value: NOT_LISTED }, 'My area is not listed') : null,
-  );
-  select.addEventListener('change', () => {
-    $('#c-area-error').textContent = select.value === NOT_LISTED ? notServedMessage() : '';
-    select.setAttribute('aria-invalid', String(select.value === NOT_LISTED));
-  });
-}
+  `Sorry, we don't deliver to this spot yet.${state.config.shopPhone ? ` Call ${state.config.shopPhone} to check.` : ''}`;
 
 function readForm() {
   const form = $('#checkout-form');
@@ -519,7 +505,6 @@ function readForm() {
     customerName: String(data.get('customerName') || '').trim(),
     phone: String(data.get('phone') || '').trim(),
     address: String(data.get('address') || '').trim(),
-    area: String(data.get('area') || ''),
     landmark: String(data.get('landmark') || '').trim(),
     pincode: String(data.get('pincode') || '').trim(),
     notes: String(data.get('notes') || '').trim(),
@@ -531,6 +516,7 @@ function readForm() {
 
 // ---------------- Exact location (map pin for the rider) ----------------
 const LOCATE_HINT = 'Optional. The rider gets directions to your exact door. Used only for this delivery.';
+const LOCATE_NEEDED = 'Needed to check we deliver to you. The rider gets directions to your exact door. Used only for this delivery.';
 
 function renderLocate() {
   const box = $('#locate');
@@ -540,21 +526,38 @@ function renderLocate() {
   const row = box.querySelector('.locate__row');
   row.replaceChildren(
     $('#locate-btn'),
-    loc ? el('button', { type: 'button', class: 'link-btn', text: 'Remove', onclick: () => setLocation(null, 'Pin removed. The rider will use your address.') }) : null,
+    loc
+      ? el('button', {
+          type: 'button',
+          class: 'link-btn',
+          text: 'Remove',
+          onclick: () => setLocation(null, zonesInUse() ? 'Pin removed. Pin your door again to place the order.' : 'Pin removed. The rider will use your address.'),
+        })
+      : null,
   );
-  $('#locate-status').textContent = loc ? 'Pin set on your door. The rider gets directions to this exact spot.' : LOCATE_HINT;
+  const outside = loc && zonesInUse() && !delivers(loc);
+  box.classList.toggle('is-outside', Boolean(outside));
+  $('#c-location-error').textContent = outside ? notServedMessage() : '';
+  $('#locate-btn').setAttribute('aria-describedby', 'locate-status c-location-error');
+  if (outside) $('#locate-status').textContent = 'Pin set. Move it if this is not your door.';
+  else if (loc) $('#locate-status').textContent = zonesInUse() ? 'We deliver here. The rider gets directions to this exact spot.' : 'Pin set on your door. The rider gets directions to this exact spot.';
+  else $('#locate-status').textContent = zonesInUse() ? LOCATE_NEEDED : LOCATE_HINT;
 }
 
 function setLocation(location, message) {
   state.location = location;
   state.idempotencyKey = null; // details changed: a new checkout attempt
-  $('#c-location-error').textContent = '';
   renderLocate();
   if (message) $('#locate-status').textContent = message;
 }
 
 async function pinOnMap() {
-  const picked = await pickLocation({ current: state.location, areaCenter: state.config?.mapCenter || null, provider: state.config?.mapProvider || 'osm' });
+  const picked = await pickLocation({
+    current: state.location,
+    areaCenter: state.config?.mapCenter || null,
+    provider: state.config?.mapProvider || 'osm',
+    serviceArea: state.config?.deliveryArea || [],
+  });
   if (picked) setLocation(picked);
   $('#locate-btn').focus(); // the row was redrawn: keep keyboard users where they were
 }
@@ -567,9 +570,9 @@ function validateForm(v) {
   if (!/^(?:\+91|91|0)?[6-9]\d{9}$/.test(v.phone.replace(/[\s-]/g, ''))) errors.phone = 'Enter a valid 10-digit Indian mobile number.';
   if (v.address.length < 10) errors.address = 'Enter your full address (at least 10 characters).';
   else if (v.address.length > 300) errors.address = 'Address must be at most 300 characters.';
-  if (state.config.areas?.length) {
-    if (!v.area) errors.area = 'Choose your area.';
-    else if (v.area === NOT_LISTED) errors.area = notServedMessage();
+  if (zonesInUse()) {
+    if (!v.location) errors.location = 'Pin your door on the map so we can check we deliver to you.';
+    else if (!delivers(v.location)) errors.location = notServedMessage();
   }
   if (v.landmark.length > 100) errors.landmark = 'Landmark must be at most 100 characters.';
   if (v.pincode && !/^[1-9]\d{5}$/.test(v.pincode)) errors.pincode = 'PIN code must be 6 digits.';
@@ -706,7 +709,8 @@ async function submitOrder(event) {
   if (errors.landmark || errors.pincode || errors.notes) $('#more-fields').open = true;
   const first = showFieldErrors(form, errors, 'c-');
   if (first) {
-    first.focus();
+    // The pin's field is hidden: send keyboard and screen-reader users to its button.
+    (first.type === 'hidden' ? $('#locate-btn') : first).focus();
     return;
   }
   const { lines } = totals();
@@ -779,7 +783,10 @@ async function submitOrder(event) {
           toast(err.message, 'error', 6000);
           return;
         }
-        if (err.code === 'VALIDATION_ERROR' && err.details) showFieldErrors(form, err.details, 'c-')?.focus();
+        if (err.code === 'VALIDATION_ERROR' && err.details) {
+          const field = showFieldErrors(form, err.details, 'c-');
+          (field?.type === 'hidden' ? $('#locate-btn') : field)?.focus();
+        }
         alertBox.textContent = err.message;
       }
       alertBox.hidden = false;
@@ -905,7 +912,7 @@ async function initStore() {
     /* defaults are fine */
   }
   applyPaymentMethods();
-  applyAreas();
+  renderLocate(); // the pin is required once the shop delivers by zone
   restoreDetails();
   const fee = state.config.deliveryFee;
   $('#delivery-note').textContent = fee ? `Delivery ${formatINR(fee)}` : 'Free delivery';

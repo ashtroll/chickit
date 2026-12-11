@@ -1007,22 +1007,24 @@ pin set while zoomed far out is refused (the map zooms in first).
 
 ### Delivery zones and rider trips
 
-A zone is a named group of neighbourhoods that one rider can cover in a single trip
-(for example "Civil Lines: Civil Lines, Model Town, Rampur Garden"). Set them up in
-**Admin > Zones**: a name, a colour and the neighbourhoods, one per line.
+A zone is an area one rider can cover in a single trip. Draw zones on the map in
+**Admin > Zones**: tap each corner of the area in order, drag a corner to move it,
+then give the zone a name and a colour. Existing zones show on the same map, so a
+new one can be drawn right up to its neighbours.
 
-- **Checkout:** once any zone exists, customers must choose their neighbourhood from
-  the list. "My area is not listed" stops the order with "Sorry, we don't deliver to
-  your area yet" and the shop phone. With no zones, checkout works as before.
-  Switching a zone off removes its neighbourhoods from the list.
+- **Checkout:** customers never choose a zone. Once any zone is switched on, pinning
+  the door on the map is required, and the pin decides the zone. The checkout map
+  shades the delivery area, and a pin outside every zone is refused with "Sorry, we
+  don't deliver to this spot yet" and the shop phone. The server checks this again
+  when the order is placed. Where zones overlap, the smaller zone gets the order.
+  With no zones, checkout works as before and the pin stays optional.
 - **Butcher board:** each order shows its zone tag, so bags for one zone go together.
 - **Rider panel:** ready orders are grouped by zone, busiest first. One tap takes the
   zone's longest-waiting orders, up to **Orders per trip** (Admin > Zones, 1 to 5,
   default 3). A rider can never carry more than that. Stops are listed nearest first
-  from the shop (`SHOP_LAT`/`SHOP_LNG`) using the customers' map pins, with unpinned
-  orders last. "Route for all stops in Google Maps" opens one route through every
-  stop. It is a plain link, so it needs no Google key. Each stop still needs the
-  customer's 4-digit code.
+  from the shop (`SHOP_LAT`/`SHOP_LNG`) using the door pins. "Route for all stops in
+  Google Maps" opens one route through every stop. It is a plain link, so it needs no
+  Google key. Each stop still needs the customer's 4-digit code.
 - **Numbers:** Admin > Zones shows orders, deliveries, sales and average delivery time
   per zone; Admin > Riders shows trips and orders per trip.
 

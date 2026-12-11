@@ -41,7 +41,7 @@ const itemList = (items) => el('ul', { class: 'bag-list' }, items.map((i) => el(
 const placeOf = (order) =>
   order.location
     ? `${order.location.lat},${order.location.lng}`
-    : [order.address.replace(/\s*\n\s*/g, ', '), order.areaName, order.landmark, order.pincode].filter(Boolean).join(', ');
+    : [order.address.replace(/\s*\n\s*/g, ', '), order.landmark, order.pincode].filter(Boolean).join(', ');
 
 /** Google Maps directions to one stop. */
 const navigateUrl = (order) => `https://www.google.com/maps/dir/?api=1&destination=${encodeURIComponent(placeOf(order))}`;
@@ -168,7 +168,7 @@ function tripDialog(zone, orders) {
       { class: 'trip-check' },
       el('p', {}, 'Check every bag before you leave:'),
       orders.map((o) =>
-        el('div', { class: 'trip-check__bag' }, el('p', { class: 'trip-check__num' }, o.orderNumber, o.areaName ? el('span', {}, o.areaName) : null), itemList(o.items)),
+        el('div', { class: 'trip-check__bag' }, el('p', { class: 'trip-check__num' }, o.orderNumber, o.landmark ? el('span', {}, o.landmark) : null), itemList(o.items)),
       ),
     ),
     confirmLabel: `Picked up all ${orders.length}, start trip`,
@@ -285,7 +285,7 @@ function deliverySlip(o, stop, stops) {
       'div',
       { class: 'slip__to' },
       el('p', { class: 'slip__name' }, o.customerName),
-      o.areaName || o.zone ? el('p', { class: 'slip__area' }, zoneTag(o.zone), o.areaName && o.areaName !== o.zone?.name ? o.areaName : null) : null,
+      o.zone ? el('p', { class: 'slip__area' }, zoneTag(o.zone)) : null,
       el('p', { class: 'slip__addr pre-line' }, o.address),
       o.landmark ? el('p', { class: 'slip__landmark' }, el('span', { class: 'slip__label' }, 'Landmark'), o.landmark) : null,
       o.pincode || o.location
@@ -377,7 +377,7 @@ function zoneGroup(group) {
   const space = room();
   const take = group.orders.slice(0, space); // the longest-waiting orders first
   const kg = group.orders.reduce((sum, o) => sum + o.totalKg, 0);
-  const name = group.zone ? group.zone.name : 'No area chosen';
+  const name = group.zone ? group.zone.name : 'No zone';
   const key = group.zone ? group.zone.id : 0;
   return el(
     'section',
@@ -416,7 +416,7 @@ function pickupRow(o) {
       'div',
       { class: 'pickup__info' },
       el('p', { class: 'pickup__num' }, o.orderNumber, el('span', { class: `pickup__wait${wait >= LATE_MINUTES ? ' is-late' : ''}` }, wait ? `ready ${wait} min` : 'just ready')),
-      el('p', { class: 'pickup__area' }, [o.areaName, o.landmark, o.pincode].filter(Boolean).join(' · ') || 'No area or landmark given'),
+      el('p', { class: 'pickup__area' }, [o.landmark, o.pincode].filter(Boolean).join(' · ') || 'No landmark given'),
       el('p', { class: 'pickup__bag' }, bagSummary(o.items)),
     ),
     el('button', {

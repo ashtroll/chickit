@@ -67,12 +67,12 @@ function createOrderService(db, config, logger, customers, payments, zones) {
                           address, landmark, pincode, notes, payment_method, status, subtotal_paise,
                           delivery_fee_paise, total_paise, created_at, updated_at, customer_id, phone_verified,
                           payment_status, board_seq, delivery_code, location_lat, location_lng, location_accuracy_m,
-                          zone_id, area_name)
+                          zone_id)
       VALUES (@orderNumber, @salt, @idempotencyKey, @fingerprint, @customerName, @phone, @address, @landmark,
               @pincode, @notes, @paymentMethod, 'placed', @subtotal, @deliveryFee, @total, @now, @now, @customerId,
               @phoneVerified, @paymentStatus,
               CASE WHEN @paymentStatus = 'not_required' THEN (SELECT COALESCE(MAX(board_seq), 0) + 1 FROM orders) END,
-              @deliveryCode, @lat, @lng, @accuracy, @zoneId, @areaName)`),
+              @deliveryCode, @lat, @lng, @accuracy, @zoneId)`),
     insertItem: db.prepare(`
       INSERT INTO order_items (order_id, product_id, product_name, category, price_per_kg_paise, quantity_half_kg,
                                line_total_paise)
@@ -189,7 +189,6 @@ function createOrderService(db, config, logger, customers, payments, zones) {
       address: row.address,
       landmark: row.landmark,
       pincode: row.pincode,
-      areaName: row.area_name,
       zone: zone || null,
       notes: row.notes,
       paymentMethod: row.payment_method,
@@ -239,7 +238,6 @@ function createOrderService(db, config, logger, customers, payments, zones) {
       marketingConsent: customers.consentOf(row.customer_id),
       address: row.address,
       landmark: row.landmark,
-      areaName: row.area_name,
       hasLocation: row.location_lat !== null,
       // The customer gives this to the rider at the door; shown while the order is paid and open.
       deliveryCode: paid && !TERMINAL.includes(row.status) ? row.delivery_code : null,
@@ -286,13 +284,17 @@ function createOrderService(db, config, logger, customers, payments, zones) {
       return { id: existing.id, replayed: true };
     }
 
-    // Once the shop has set up zones, every order must be for a neighbourhood it serves.
-    const place = zones.resolveArea(input.area);
-    if (!place && zones.servedAreas().length) {
-      throw badRequest(
-        input.area ? `Sorry, we don't deliver to ${input.area} yet.` : 'Choose your area from the list.',
-        { area: input.area ? 'We don\'t deliver to this area yet.' : 'Choose your area.' },
-      );
+    // Once the shop delivers by zone, the door pin decides the zone; the customer never picks one.
+    let zone = null;
+    if (zones.inUse()) {
+      if (!input.location) {
+        throw badRequest('Pin your door on the map so we can check we deliver to you.', { location: 'Pin your door on the map.' });
+      }
+      zone = zones.zoneFor(input.location);
+      if (!zone) {
+        const call = config.shopPhone ? ` Call ${config.shopPhone} to check.` : '';
+        throw badRequest(`Sorry, we don't deliver to this spot yet.${call}`, { location: `Sorry, we don't deliver here yet.${call}` });
+      }
     }
 
     const lines = [];
@@ -359,8 +361,7 @@ function createOrderService(db, config, logger, customers, payments, zones) {
       lat: input.location ? input.location.lat : null,
       lng: input.location ? input.location.lng : null,
       accuracy: input.location ? input.location.accuracy : null,
-      zoneId: place ? place.zoneId : null,
-      areaName: place ? place.areaName : '',
+      zoneId: zone ? zone.id : null,
     });
     const orderId = Number(info.lastInsertRowid);
     for (const l of lines) {

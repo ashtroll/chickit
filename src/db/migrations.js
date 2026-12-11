@@ -394,6 +394,18 @@ const MIGRATIONS = [
       CREATE INDEX idx_orders_trip ON orders (trip_id) WHERE trip_id IS NOT NULL;
     `,
   },
+  {
+    version: 8,
+    name: 'zone boundaries drawn on the map',
+    // Zones are now areas drawn on the map: the customer's door pin decides the
+    // zone, so customers no longer choose a neighbourhood from a list.
+    // boundary: JSON [[lat, lng], ...], the corners of the zone in order.
+    sql: `
+      ALTER TABLE zones ADD COLUMN boundary TEXT NOT NULL DEFAULT '[]';
+      DROP TABLE zone_areas;
+      ALTER TABLE orders DROP COLUMN area_name;
+    `,
+  },
 ];
 
 function runMigrations(db, logger) {
