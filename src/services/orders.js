@@ -15,6 +15,7 @@ const crypto = require('node:crypto');
 const { badRequest, notFound, conflict } = require('../lib/errors');
 const { canTransition, ACTIVE, TERMINAL, CUSTOMER_STAGE } = require('../lib/orderStatus');
 const { istDayBounds, parseIstDate, DAY_MS } = require('../lib/time');
+const { ATTEMPT_REASONS, MAX_CODE_ATTEMPTS, newDeliveryCode } = require('../lib/delivery');
 
 const ORDER_NUMBER_ALPHABET = 'ABCDEFGHJKMNPQRSTUVWXYZ23456789';
 
@@ -63,18 +64,19 @@ function createOrderService(db, config, logger, customers, payments) {
       INSERT INTO orders (order_number, tracking_salt, idempotency_key, request_fingerprint, customer_name, phone,
                           address, landmark, pincode, notes, payment_method, status, subtotal_paise,
                           delivery_fee_paise, total_paise, created_at, updated_at, customer_id, phone_verified,
-                          payment_status, board_seq)
+                          payment_status, board_seq, delivery_code, location_lat, location_lng, location_accuracy_m)
       VALUES (@orderNumber, @salt, @idempotencyKey, @fingerprint, @customerName, @phone, @address, @landmark,
               @pincode, @notes, @paymentMethod, 'placed', @subtotal, @deliveryFee, @total, @now, @now, @customerId,
               @phoneVerified, @paymentStatus,
-              CASE WHEN @paymentStatus = 'not_required' THEN (SELECT COALESCE(MAX(board_seq), 0) + 1 FROM orders) END)`),
+              CASE WHEN @paymentStatus = 'not_required' THEN (SELECT COALESCE(MAX(board_seq), 0) + 1 FROM orders) END,
+              @deliveryCode, @lat, @lng, @accuracy)`),
     insertItem: db.prepare(`
       INSERT INTO order_items (order_id, product_id, product_name, category, price_per_kg_paise, quantity_half_kg,
                                line_total_paise)
       VALUES (?, ?, ?, ?, ?, ?, ?)`),
     insertHistory: db.prepare(`
-      INSERT INTO order_status_history (order_id, from_status, to_status, reason, actor_role, session_id, created_at)
-      VALUES (?, ?, ?, ?, ?, ?, ?)`),
+      INSERT INTO order_status_history (order_id, from_status, to_status, reason, actor_role, session_id, rider_id, created_at)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?)`),
     orderById: db.prepare('SELECT * FROM orders WHERE id = ?'),
     orderByNumber: db.prepare('SELECT * FROM orders WHERE order_number = ?'),
     itemsFor: db.prepare(
@@ -82,6 +84,13 @@ function createOrderService(db, config, logger, customers, payments) {
     ),
     historyFor: db.prepare(
       'SELECT * FROM order_status_history WHERE order_id IN (SELECT value FROM json_each(?)) ORDER BY order_id, created_at, id',
+    ),
+    openAttemptsFor: db.prepare(
+      'SELECT * FROM delivery_attempts WHERE resolved_at IS NULL AND order_id IN (SELECT value FROM json_each(?))',
+    ),
+    ridersFor: db.prepare('SELECT id, name, phone FROM riders WHERE id IN (SELECT value FROM json_each(?))'),
+    resolveAttempt: db.prepare(
+      'UPDATE delivery_attempts SET resolved_at = ?, resolution = ? WHERE order_id = ? AND resolved_at IS NULL',
     ),
     casStatus: db.prepare(`
       UPDATE orders
@@ -110,13 +119,34 @@ function createOrderService(db, config, logger, customers, payments) {
     ),
   };
 
+  /**
+   * Adds line items, status history, the open "couldn't deliver" report and
+   * the riders involved (riders: Map<riderId, {id, name, phone}>).
+   */
   function attachDetails(rows, { history = true } = {}) {
     if (!rows.length) return [];
     const ids = JSON.stringify(rows.map((r) => r.id));
     const itemsByOrder = groupByOrderId(stmt.itemsFor.all(ids));
     const historyByOrder = history ? groupByOrderId(stmt.historyFor.all(ids)) : new Map();
-    return rows.map((row) => ({ row, items: itemsByOrder.get(row.id) || [], history: historyByOrder.get(row.id) || [] }));
+    const attempts = new Map(stmt.openAttemptsFor.all(ids).map((a) => [a.order_id, a]));
+    const riderIds = new Set(rows.map((r) => r.rider_id));
+    for (const list of historyByOrder.values()) for (const h of list) riderIds.add(h.rider_id);
+    riderIds.delete(null);
+    const riders = riderIds.size ? new Map(stmt.ridersFor.all(JSON.stringify([...riderIds])).map((r) => [r.id, r])) : new Map();
+    return rows.map((row) => ({
+      row,
+      items: itemsByOrder.get(row.id) || [],
+      history: historyByOrder.get(row.id) || [],
+      openAttempt: attempts.get(row.id) || null,
+      riders,
+    }));
   }
+
+  const attemptDto = (a) =>
+    a && { id: a.id, reason: a.reason, reasonLabel: ATTEMPT_REASONS[a.reason], note: a.note, riderId: a.rider_id, createdAt: a.created_at };
+
+  const locationDto = (row) =>
+    row.location_lat === null ? null : { lat: row.location_lat, lng: row.location_lng, accuracy: row.location_accuracy_m };
 
   const itemDto = (item) => ({
     productId: item.product_id,
@@ -136,7 +166,8 @@ function createOrderService(db, config, logger, customers, payments) {
   });
 
   /** Full order for staff screens (includes contact details and audit trail). */
-  function staffDto({ row, items, history }) {
+  function staffDto({ row, items, history, openAttempt, riders }) {
+    const rider = row.rider_id ? riders.get(row.rider_id) : null;
     return {
       id: row.id,
       orderNumber: row.order_number,
@@ -161,23 +192,31 @@ function createOrderService(db, config, logger, customers, payments) {
       createdAt: row.created_at,
       updatedAt: row.updated_at,
       deliveredAt: row.delivered_at,
+      location: locationDto(row),
+      rider: rider ? { id: rider.id, name: rider.name, phone: rider.phone } : null,
+      pickedUpAt: row.picked_up_at,
+      openAttempt: attemptDto(openAttempt),
+      codeLocked: row.status === 'out_for_delivery' && row.code_attempts >= MAX_CODE_ATTEMPTS,
       history: history.map((h) => ({
         from: h.from_status,
         to: h.to_status,
         reason: h.reason,
         by: h.actor_role,
+        riderName: h.rider_id ? riders.get(h.rider_id)?.name || '' : '',
         at: h.created_at,
       })),
     };
   }
 
   /** Customer tracking view: simplified stages, masked phone, no internal ids. */
-  function customerDto({ row, items, history }) {
+  function customerDto({ row, items, history, riders }) {
     const stageTimes = {};
     for (const h of history) {
       const stage = CUSTOMER_STAGE[h.to_status];
       if (!(stage in stageTimes)) stageTimes[stage] = h.created_at;
     }
+    const paid = row.payment_status !== 'pending' && row.payment_status !== 'expired';
+    const rider = row.status === 'out_for_delivery' && row.rider_id ? riders.get(row.rider_id) : null;
     return {
       orderNumber: row.order_number,
       stage: CUSTOMER_STAGE[row.status],
@@ -189,6 +228,10 @@ function createOrderService(db, config, logger, customers, payments) {
       marketingConsent: customers.consentOf(row.customer_id),
       address: row.address,
       landmark: row.landmark,
+      hasLocation: row.location_lat !== null,
+      // The customer gives this to the rider at the door; shown while the order is paid and open.
+      deliveryCode: paid && !TERMINAL.includes(row.status) ? row.delivery_code : null,
+      rider: rider ? { firstName: rider.name.split(/\s+/)[0], phone: rider.phone } : null,
       paymentMethod: row.payment_method,
       paymentStatus: row.payment_status,
       items: items.map(customerItemDto),
@@ -282,12 +325,16 @@ function createOrderService(db, config, logger, customers, payments) {
       customerId,
       phoneVerified: phoneVerified ? 1 : 0,
       paymentStatus: input.paymentMethod === 'online' ? 'pending' : 'not_required',
+      deliveryCode: newDeliveryCode(),
+      lat: input.location ? input.location.lat : null,
+      lng: input.location ? input.location.lng : null,
+      accuracy: input.location ? input.location.accuracy : null,
     });
     const orderId = Number(info.lastInsertRowid);
     for (const l of lines) {
       stmt.insertItem.run(orderId, l.product.id, l.product.name, l.product.category, l.product.price_per_kg_paise, l.halfUnits, l.lineTotal);
     }
-    stmt.insertHistory.run(orderId, null, 'placed', '', 'customer', null, now);
+    stmt.insertHistory.run(orderId, null, 'placed', '', 'customer', null, null, now);
     return { id: orderId, replayed: false };
   });
 
@@ -374,6 +421,10 @@ function createOrderService(db, config, logger, customers, payments) {
       return staffDto(loadOne(id));
     },
 
+    /** Building blocks for the delivery service, which shares this order view. */
+    detailsFor: (rows) => attachDetails(rows),
+    staffDto,
+
     /**
      * Butcher board: every open order plus orders closed in the last 18 hours,
      * newest first. Unpaid online orders are not shown. latestSeq (board_seq of\n     * the newest order to reach the shop) lets the panel detect new orders.
@@ -384,7 +435,11 @@ function createOrderService(db, config, logger, customers, payments) {
       return { orders: attachDetails(rows).map(staffDto), latestSeq: stmt.latestSeq.get() };
     },
 
-    async changeStatus(id, { status, reason, expectedStatus }, actor) {
+    /**
+     * Staff status change. `inTx(row)` runs inside the same transaction first,
+     * for extra checks that must not race with the change.
+     */
+    async changeStatus(id, { status, reason, expectedStatus }, actor, { inTx } = {}) {
       const fromStatus = db.transaction(() => {
         const row = stmt.orderById.get(id);
         if (!row) throw notFound('Order not found.');
@@ -396,6 +451,7 @@ function createOrderService(db, config, logger, customers, payments) {
             currentStatus: row.status,
           });
         }
+        inTx?.(row);
         if (!canTransition(row.status, status)) {
           throw conflict(`Cannot change an order from "${row.status}" to "${status}".`, 'INVALID_TRANSITION', {
             currentStatus: row.status,
@@ -411,7 +467,9 @@ function createOrderService(db, config, logger, customers, payments) {
           terminal: TERMINAL.includes(status) ? 1 : 0,
         }).changes;
         if (changed !== 1) throw conflict('This order was changed by someone else. Please refresh.', 'STATUS_CHANGED');
-        stmt.insertHistory.run(id, row.status, status, reason, actor.role, actor.sessionId, now);
+        stmt.insertHistory.run(id, row.status, status, reason, actor.role, actor.sessionId, actor.riderId || null, now);
+        // A closed order settles any open "couldn't deliver" report.
+        if (TERMINAL.includes(status)) stmt.resolveAttempt.run(now, status === 'delivered' ? 'delivered' : 'cancelled', id);
         return row.status;
       }).immediate();
       logger.info('order status changed', { orderId: id, from: fromStatus, to: status, by: actor.role });

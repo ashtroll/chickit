@@ -133,7 +133,7 @@ const maskPhone = (phone) => `******${String(phone).slice(-4)}`;
  * @param {object} shop  { name, address, phone, fssai, gstin }
  */
 function renderReceipt(order, copy, shop, { now = Date.now(), compress = true } = {}) {
-  const { row, items, history, payment } = order;
+  const { row, items, history, payment, riders = new Map() } = order;
   const isShop = copy === 'shop';
   const closedUnpaid = row.status === 'rejected' || row.status === 'cancelled';
 
@@ -183,6 +183,8 @@ function renderReceipt(order, copy, shop, { now = Date.now(), compress = true } 
     ['Status', isShop ? STAFF_STATUS[row.status] : CUSTOMER_STATUS[CUSTOMER_STAGE[row.status]]],
   ];
   if (row.delivered_at) meta.push(['Delivered', ist(row.delivered_at)]);
+  const rider = row.status === 'delivered' && row.rider_id ? riders.get(row.rider_id) : null;
+  if (rider) meta.push(['Delivered by', isShop ? rider.name : rider.name.split(/\s+/)[0]]);
   let metaY = doc.y + 6;
   for (const [label, value] of meta) {
     doc.font('Helvetica').fillColor(MUTED);
@@ -326,7 +328,8 @@ function renderReceipt(order, copy, shop, { now = Date.now(), compress = true } 
     y = doc.y + 5;
     for (const h of history) {
       const label = h.to_status === 'placed' ? 'Placed' : STAFF_STATUS[h.to_status] || h.to_status;
-      const line = `${label} by ${h.actor_role}${h.reason ? `: ${h.reason}` : ''}`;
+      const actor = h.actor_role === 'rider' && riders.get(h.rider_id) ? `rider ${riders.get(h.rider_id).name}` : h.actor_role;
+      const line = `${label} by ${actor}${h.reason ? `: ${h.reason}` : ''}`;
       doc.font('Helvetica').fontSize(9);
       const lh = doc.heightOfString(pdfText(line), { width: width - 150 }) + 4;
       ensureSpace(lh);

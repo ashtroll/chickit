@@ -6,6 +6,7 @@
  */
 const { badRequest } = require('./errors');
 const { isStatus, REQUIRES_REASON } = require('./orderStatus');
+const { ATTEMPT_REASONS } = require('./delivery');
 
 const PAYMENT_METHODS = Object.freeze(['online', 'cod', 'upi_on_delivery']);
 const MAX_ITEMS_PER_ORDER = 20;
@@ -153,8 +154,37 @@ function validateOrderInput(body, { paymentMethods = PAYMENT_METHODS } = {}) {
   }
   // Opt-in only: anything but an explicit true means no consent.
   const marketingConsent = body.marketingConsent === true;
+  const location = validateLocation(errors, body.location);
 
-  return finish(errors, { customerName, phone, address, landmark, pincode, notes, paymentMethod, items, marketingConsent });
+  return finish(errors, { customerName, phone, address, landmark, pincode, notes, paymentMethod, items, marketingConsent, location });
+}
+
+/**
+ * Optional exact map pin from the browser: { lat, lng, accuracy } in degrees
+ * and metres. Only points inside India's bounding box are accepted.
+ */
+function validateLocation(errors, value) {
+  if (value === undefined || value === null) return null;
+  const isNum = (n) => typeof n === 'number' && Number.isFinite(n);
+  if (typeof value !== 'object' || !isNum(value.lat) || !isNum(value.lng)) {
+    errors.location = 'The map location could not be read. Remove it and try again.';
+    return null;
+  }
+  if (value.lat < 6 || value.lat > 37.5 || value.lng < 68 || value.lng > 97.5) {
+    errors.location = 'That location is outside India. Remove it and check your address.';
+    return null;
+  }
+  let accuracy = null;
+  if (value.accuracy !== undefined && value.accuracy !== null) {
+    if (!isNum(value.accuracy) || value.accuracy < 0) {
+      errors.location = 'The map location could not be read. Remove it and try again.';
+      return null;
+    }
+    accuracy = Math.min(Math.round(value.accuracy), 100000);
+  }
+  // Six decimal places is about 10 cm: plenty for a doorstep.
+  const round = (n) => Math.round(n * 1e6) / 1e6;
+  return { lat: round(value.lat), lng: round(value.lng), accuracy };
 }
 
 /** POST /api/otp/send body. */
@@ -246,6 +276,71 @@ function validateStatusChange(body) {
   return finish(errors, { status: body.status, reason: reason || '', expectedStatus });
 }
 
+const PHONE_ERROR = 'Enter a valid 10-digit Indian mobile number.';
+
+/** Admin adds a rider (all fields) or edits one (partial). */
+function validateRiderInput(body, { partial = false } = {}) {
+  assertObject(body);
+  const errors = {};
+  const out = {};
+  const has = (k) => body[k] !== undefined;
+  if (!partial || has('name')) {
+    out.name = requireText(errors, 'name', body.name, { min: 2, max: 60, label: 'Name' });
+    if (out.name && !/\p{L}/u.test(out.name)) errors.name = 'Name must contain letters.';
+  }
+  if (!partial || has('phone')) {
+    out.phone = normalizeIndianMobile(body.phone);
+    if (!out.phone) errors.phone = PHONE_ERROR;
+  }
+  if (!partial || has('password')) {
+    if (typeof body.password !== 'string' || body.password.length < 8 || body.password.length > 200) {
+      errors.password = 'Password must be 8 to 200 characters.';
+    } else {
+      out.password = body.password;
+    }
+  }
+  if (partial && has('isActive')) {
+    const v = parseBoolean(body.isActive);
+    if (v === null) errors.isActive = 'isActive must be true or false.';
+    else out.isActive = v;
+  }
+  if (partial && !Object.keys(out).length && !Object.keys(errors).length) throw badRequest('Nothing to change.');
+  return finish(errors, out);
+}
+
+function validateRiderLogin(body) {
+  assertObject(body);
+  const phone = normalizeIndianMobile(body.phone);
+  const password = typeof body.password === 'string' && body.password.length <= 200 ? body.password : '';
+  if (!phone || !password) throw badRequest('Enter your phone number and password.');
+  return { phone, password };
+}
+
+function validateDeliveryCode(body) {
+  assertObject(body);
+  const code = typeof body.code === 'string' ? body.code.replace(/\s/g, '') : '';
+  if (!/^\d{4}$/.test(code)) throw badRequest('Enter the 4-digit code from the customer.', { code: 'Enter 4 digits.' });
+  return code;
+}
+
+function validateAttempt(body) {
+  assertObject(body);
+  const errors = {};
+  if (!Object.hasOwn(ATTEMPT_REASONS, body.reason)) errors.reason = 'Choose what went wrong.';
+  const note = optionalText(errors, 'note', body.note, { max: 200, label: 'Note', multiline: true });
+  if (body.reason === 'other' && (!note || note.length < 3)) errors.note = 'Say what went wrong (at least 3 characters).';
+  return finish(errors, { reason: body.reason, note: note || '' });
+}
+
+function validateAttemptResolution(body) {
+  assertObject(body);
+  const errors = {};
+  if (!['retry', 'cancel'].includes(body.resolution)) errors.resolution = 'Choose "Send again" or "Cancel and refund".';
+  const reason = optionalText(errors, 'reason', body.reason, { max: 200, label: 'Reason' });
+  if (reason && reason.length < 3) errors.reason = 'Reason must be at least 3 characters.';
+  return finish(errors, { resolution: body.resolution, reason: reason || '' });
+}
+
 module.exports = {
   cleanText,
   normalizeIndianMobile,
@@ -258,4 +353,9 @@ module.exports = {
   validateIdempotencyKey,
   validateProductInput,
   validateStatusChange,
+  validateRiderInput,
+  validateRiderLogin,
+  validateDeliveryCode,
+  validateAttempt,
+  validateAttemptResolution,
 };

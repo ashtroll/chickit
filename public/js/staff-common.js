@@ -1,4 +1,4 @@
-// Shared staff helpers: token storage, login screen, top bar and tabs.
+// Shared staff helpers (butcher, admin, rider): token storage, login screen, top bar and tabs.
 //
 // Token storage: the bearer token is kept in localStorage so the shop phone
 // stays logged in for the shift (12 h server-side expiry by default). The
@@ -7,7 +7,7 @@
 // both the device and the server.
 import { el, $, api, ApiError, withBusy, toast } from './lib.js';
 
-const ROLE_LABEL = { butcher: 'Butcher panel', admin: 'Admin panel' };
+const ROLE_LABEL = { butcher: 'Butcher panel', admin: 'Admin panel', rider: 'Rider' };
 const storageKey = (role) => `chickit.staff.${role}`;
 
 export function getToken(role) {
@@ -25,7 +25,7 @@ export function clearToken(role) {
   localStorage.removeItem(storageKey(role));
 }
 
-function saveToken(role, session) {
+export function saveToken(role, session) {
   localStorage.setItem(storageKey(role), JSON.stringify({ token: session.token, expiresAt: session.expiresAt }));
 }
 

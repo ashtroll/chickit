@@ -244,6 +244,90 @@ const MIGRATIONS = [
       );
     `,
   },
+  {
+    version: 4,
+    name: 'riders and delivery',
+    foreignKeysOff: true,
+    sql: `
+      -- One login per rider. Only a scrypt hash of the password is stored.
+      CREATE TABLE riders (
+        id             INTEGER PRIMARY KEY,
+        name           TEXT    NOT NULL,
+        phone          TEXT    NOT NULL UNIQUE,
+        password_hash  TEXT    NOT NULL,
+        is_active      INTEGER NOT NULL DEFAULT 1 CHECK (is_active IN (0, 1)),
+        on_duty        INTEGER NOT NULL DEFAULT 0 CHECK (on_duty IN (0, 1)),
+        created_at     INTEGER NOT NULL,
+        updated_at     INTEGER NOT NULL
+      );
+
+      -- Rebuild staff_sessions to allow the 'rider' role (SQLite cannot alter a
+      -- CHECK constraint); a rider session belongs to exactly one rider.
+      CREATE TABLE staff_sessions_new (
+        id            INTEGER PRIMARY KEY,
+        token_hash    TEXT    NOT NULL UNIQUE,
+        role          TEXT    NOT NULL CHECK (role IN ('butcher', 'admin', 'rider')),
+        rider_id      INTEGER REFERENCES riders (id) ON DELETE CASCADE,
+        created_at    INTEGER NOT NULL,
+        expires_at    INTEGER NOT NULL,
+        last_seen_at  INTEGER NOT NULL,
+        CHECK ((role = 'rider') = (rider_id IS NOT NULL))
+      );
+      INSERT INTO staff_sessions_new (id, token_hash, role, rider_id, created_at, expires_at, last_seen_at)
+        SELECT id, token_hash, role, NULL, created_at, expires_at, last_seen_at FROM staff_sessions;
+      DROP TABLE staff_sessions;
+      ALTER TABLE staff_sessions_new RENAME TO staff_sessions;
+      CREATE INDEX idx_staff_sessions_expires ON staff_sessions (expires_at);
+      CREATE INDEX idx_staff_sessions_rider ON staff_sessions (rider_id) WHERE rider_id IS NOT NULL;
+
+      -- Rebuild order_status_history to allow actor_role 'rider' and record which rider.
+      CREATE TABLE order_status_history_new (
+        id           INTEGER PRIMARY KEY,
+        order_id     INTEGER NOT NULL REFERENCES orders (id) ON DELETE CASCADE,
+        from_status  TEXT,
+        to_status    TEXT    NOT NULL,
+        reason       TEXT    NOT NULL DEFAULT '',
+        actor_role   TEXT    NOT NULL CHECK (actor_role IN ('customer', 'butcher', 'admin', 'rider')),
+        session_id   INTEGER,
+        rider_id     INTEGER REFERENCES riders (id),
+        created_at   INTEGER NOT NULL
+      );
+      INSERT INTO order_status_history_new (id, order_id, from_status, to_status, reason, actor_role, session_id, rider_id, created_at)
+        SELECT id, order_id, from_status, to_status, reason, actor_role, session_id, NULL, created_at FROM order_status_history;
+      DROP TABLE order_status_history;
+      ALTER TABLE order_status_history_new RENAME TO order_status_history;
+      CREATE INDEX idx_status_history_order ON order_status_history (order_id, created_at);
+
+      -- Delivery: who has the order, since when, the customer's 4-digit code
+      -- (wrong entries are counted for the lockout) and the exact map pin.
+      ALTER TABLE orders ADD COLUMN rider_id INTEGER REFERENCES riders (id);
+      ALTER TABLE orders ADD COLUMN picked_up_at INTEGER;
+      ALTER TABLE orders ADD COLUMN delivery_code TEXT NOT NULL DEFAULT '';
+      ALTER TABLE orders ADD COLUMN code_attempts INTEGER NOT NULL DEFAULT 0;
+      ALTER TABLE orders ADD COLUMN location_lat REAL;
+      ALTER TABLE orders ADD COLUMN location_lng REAL;
+      ALTER TABLE orders ADD COLUMN location_accuracy_m INTEGER;
+      UPDATE orders SET delivery_code = printf('%04d', abs(random()) % 10000);
+      CREATE INDEX idx_orders_rider ON orders (rider_id, status) WHERE rider_id IS NOT NULL;
+
+      -- A rider's "couldn't deliver" report; the shop resolves it.
+      CREATE TABLE delivery_attempts (
+        id           INTEGER PRIMARY KEY,
+        order_id     INTEGER NOT NULL REFERENCES orders (id) ON DELETE CASCADE,
+        rider_id     INTEGER NOT NULL REFERENCES riders (id),
+        reason       TEXT    NOT NULL CHECK (reason IN
+                       ('not_answering', 'wrong_address', 'refused', 'come_later', 'other')),
+        note         TEXT    NOT NULL DEFAULT '',
+        created_at   INTEGER NOT NULL,
+        resolved_at  INTEGER,
+        resolution   TEXT    CHECK (resolution IN ('retry', 'cancelled', 'delivered')),
+        CHECK ((resolved_at IS NULL) = (resolution IS NULL))
+      );
+      CREATE INDEX idx_attempts_order ON delivery_attempts (order_id, created_at);
+      CREATE INDEX idx_attempts_rider ON delivery_attempts (rider_id, created_at);
+      CREATE UNIQUE INDEX idx_attempts_one_open ON delivery_attempts (order_id) WHERE resolved_at IS NULL;
+    `,
+  },
 ];
 
 function runMigrations(db, logger) {

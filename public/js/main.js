@@ -1,16 +1,18 @@
 // Hash router: "/" storefront, "#track/<token>" order tracking,
-// "#butcher" butcher panel, "#admin" admin panel.
+// "#butcher" butcher panel, "#admin" admin panel, "#rider" rider panel.
 // Hiding views is only a UI concern: every staff API call is authorised on the server.
 import { startStore, stopStore, getShopPhone } from './store.js';
 import { startTrack, stopTrack } from './track.js';
 import { startButcher, stopButcher } from './butcher.js';
 import { startAdmin, stopAdmin } from './admin.js';
+import { startRider, stopRider } from './rider.js';
 
 const ROUTES = {
   store: { viewId: 'view-store', title: 'Chickit | Fresh chicken, cut to order', start: () => startStore(), stop: stopStore },
   track: { viewId: 'view-track', title: 'Track your order | Chickit', start: (r) => startTrack(r.token, getShopPhone()), stop: stopTrack },
   butcher: { viewId: 'view-staff', title: 'Butcher panel | Chickit', start: () => startButcher(), stop: stopButcher },
   admin: { viewId: 'view-staff', title: 'Admin panel | Chickit', start: () => startAdmin(), stop: stopAdmin },
+  rider: { viewId: 'view-staff', title: 'Rider | Chickit', start: () => startRider(), stop: stopRider },
 };
 let current = null;
 
@@ -23,6 +25,7 @@ function parseRoute() {
   }
   if (hash === 'butcher') return { name: 'butcher' };
   if (hash === 'admin') return { name: 'admin' };
+  if (hash === 'rider') return { name: 'rider' };
   if (hash.startsWith('track/')) return { name: 'track', token: hash.slice(6) };
   return { name: 'store' };
 }

@@ -20,6 +20,7 @@ const state = {
   loaded: false,
   idempotencyKey: null,
   cards: new Map(), // productId -> { root, action, line }
+  location: null, // { lat, lng, accuracy } once the customer shares an exact pin
 };
 
 let refreshTimer = null;
@@ -497,7 +498,71 @@ function readForm() {
     notes: String(data.get('notes') || '').trim(),
     paymentMethod: String(data.get('paymentMethod') || ''),
     marketingConsent: $('#c-marketing').checked,
+    location: state.location,
   };
+}
+
+// ---------------- Exact location (map pin for the rider) ----------------
+const POOR_ACCURACY_M = 150;
+const LOCATE_HINT = 'Gives the rider an exact map pin to your door. Used only for this delivery.';
+
+function renderLocate() {
+  const box = $('#locate');
+  const loc = state.location;
+  box.classList.toggle('is-set', Boolean(loc));
+  $('#locate-btn').textContent = loc ? 'Update location' : 'Use my current location';
+  const row = box.querySelector('.locate__row');
+  row.replaceChildren(
+    $('#locate-btn'),
+    ...(loc
+      ? [
+          el('a', { href: `https://www.google.com/maps?q=${loc.lat},${loc.lng}`, target: '_blank', rel: 'noopener' }, 'Check on map'),
+          el('button', { type: 'button', class: 'link-btn', text: 'Remove', onclick: () => setLocation(null, 'Location removed. The rider will use your address.') }),
+        ]
+      : []),
+  );
+  if (loc) {
+    const metres = Math.round(loc.accuracy);
+    $('#locate-status').textContent =
+      metres > POOR_ACCURACY_M
+        ? `Location added, but only accurate to about ${metres} m. Make sure your address is complete.`
+        : `Location added, accurate to about ${metres} m. The rider gets an exact pin.`;
+  } else {
+    $('#locate-status').textContent = LOCATE_HINT;
+  }
+}
+
+function setLocation(location, message) {
+  state.location = location;
+  state.idempotencyKey = null; // details changed: a new checkout attempt
+  $('#c-location-error').textContent = '';
+  renderLocate();
+  if (message) $('#locate-status').textContent = message;
+}
+
+function locateMe() {
+  const button = $('#locate-btn');
+  button.disabled = true;
+  button.classList.add('is-busy');
+  $('#locate-status').textContent = 'Finding your location…';
+  const done = () => {
+    button.disabled = false;
+    button.classList.remove('is-busy');
+  };
+  navigator.geolocation.getCurrentPosition(
+    (pos) => {
+      done();
+      setLocation({ lat: pos.coords.latitude, lng: pos.coords.longitude, accuracy: pos.coords.accuracy });
+    },
+    (err) => {
+      done();
+      $('#locate-status').textContent =
+        err.code === err.PERMISSION_DENIED
+          ? 'Location permission was refused. You can still order with your address.'
+          : 'Could not find your location. You can still order with your address.';
+    },
+    { enableHighAccuracy: true, timeout: 15000, maximumAge: 60000 },
+  );
 }
 
 /** Mirrors the server rules so customers get instant feedback; the server re-checks everything. */
@@ -687,6 +752,7 @@ async function submitOrder(event) {
       state.idempotencyKey = null;
       saveCart();
       form.reset();
+      setLocation(null);
       restoreDetails();
       resetOtp();
       closeCart();
@@ -795,6 +861,11 @@ async function initStore() {
     resetOtp();
     $('#c-phone').focus();
   });
+  // Browsers only share location on HTTPS (or localhost).
+  if ('geolocation' in navigator && window.isSecureContext) {
+    $('#locate').hidden = false;
+    $('#locate-btn').addEventListener('click', locateMe);
+  }
   $('#scale-open').addEventListener('click', openCart);
   $('#scale-checkout').addEventListener('click', () => {
     openCart();

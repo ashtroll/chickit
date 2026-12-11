@@ -5,9 +5,10 @@
  *               GET /api/orders/:trackingToken[/receipt], POST /api/orders/:trackingToken/marketing,
  *               POST /api/orders/:trackingToken/pay, POST /api/orders/:trackingToken/payment/confirm
  *   webhook   : POST /api/payments/razorpay/webhook (signed by Razorpay; mounted in app.js)
- *   any staff : POST /api/logout, GET /api/session
+ *   any staff : POST /api/logout, GET /api/session (riders too)
+ *   rider     : POST /api/rider/login (public, rate-limited), /api/rider/* (own deliveries only)
  *   butcher+  : /api/staff/*   (admins may also use these), including order receipts
- *   admin     : POST/PUT/DELETE /api/products, /api/admin/* (including customers and audience exports)
+ *   admin     : POST/PUT/DELETE /api/products, /api/admin/* (including customers, riders and audience exports)
  */
 const express = require('express');
 const { rateLimit } = require('express-rate-limit');
@@ -23,6 +24,11 @@ const {
   validateIdempotencyKey,
   validateProductInput,
   validateStatusChange,
+  validateRiderInput,
+  validateRiderLogin,
+  validateDeliveryCode,
+  validateAttempt,
+  validateAttemptResolution,
 } = require('../lib/validation');
 const { productImageUpload } = require('../middleware/upload');
 const { storeUploadedImage } = require('../services/images');
@@ -74,10 +80,12 @@ async function sendReceipt(res, config, order, copy) {
 }
 
 function createApiRouter({ config, services, auth }) {
-  const { sessions, products, orders, otp, customers, payments } = services;
+  const { sessions, products, orders, otp, customers, payments, riders, delivery } = services;
   const router = express.Router();
   const staffOnly = auth.requireRole('butcher', 'admin');
   const adminOnly = auth.requireRole('admin');
+  const riderOnly = auth.requireRole('rider');
+  const anySession = auth.requireRole('butcher', 'admin', 'rider');
 
   const loginLimiter = limiter(15 * 60 * 1000, config.loginRateLimit, 'Too many login attempts. Wait 15 minutes and try again.', {
     skipSuccessfulRequests: true,
@@ -228,14 +236,79 @@ function createApiRouter({ config, services, auth }) {
     }),
   );
 
-  router.post('/logout', staffOnly, (req, res) => {
+  router.post(
+    '/rider/login',
+    loginLimiter,
+    handle(async (req, res) => {
+      const { phone, password } = validateRiderLogin(req.body);
+      const rider = await riders.authenticate(phone, password);
+      if (!rider) throw new AppError(401, 'INVALID_CREDENTIALS', 'Wrong phone number or password.');
+      res.json({ data: sessions.loginRider(rider) });
+    }),
+  );
+
+  router.post('/logout', anySession, (req, res) => {
     sessions.logout(auth.bearerToken(req));
     res.json({ data: { loggedOut: true } });
   });
 
-  router.get('/session', staffOnly, (req, res) => {
-    res.json({ data: { role: req.staff.role, expiresAt: req.staff.expiresAt } });
+  router.get('/session', anySession, (req, res) => {
+    res.json({ data: { role: req.staff.role, riderName: req.staff.riderName || undefined, expiresAt: req.staff.expiresAt } });
   });
+
+  // ---------- Rider (own deliveries only) ----------
+  router.get(
+    '/rider/orders',
+    riderOnly,
+    handle((req, res) => {
+      res.set('Cache-Control', 'no-store');
+      res.json({ data: { riderName: req.staff.riderName, ...delivery.board(req.staff.riderId) } });
+    }),
+  );
+
+  router.patch(
+    '/rider/duty',
+    riderOnly,
+    handle((req, res) => {
+      const onDuty = parseBoolean(req.body?.onDuty);
+      if (onDuty === null) throw badRequest('onDuty must be true or false.');
+      res.json({ data: delivery.setDuty(req.staff.riderId, onDuty) });
+    }),
+  );
+
+  router.post(
+    '/rider/orders/:id/pickup',
+    riderOnly,
+    handle((req, res) => {
+      res.json({ data: delivery.pickup(req.staff.riderId, idParam(req), req.staff) });
+    }),
+  );
+
+  router.post(
+    '/rider/orders/:id/deliver',
+    riderOnly,
+    handle((req, res) => {
+      const code = validateDeliveryCode(req.body);
+      res.json({ data: delivery.deliver(req.staff.riderId, idParam(req), code, req.staff) });
+    }),
+  );
+
+  router.post(
+    '/rider/orders/:id/attempt',
+    riderOnly,
+    handle((req, res) => {
+      res.json({ data: delivery.reportAttempt(req.staff.riderId, idParam(req), validateAttempt(req.body)) });
+    }),
+  );
+
+  router.get(
+    '/rider/today',
+    riderOnly,
+    handle((req, res) => {
+      res.set('Cache-Control', 'no-store');
+      res.json({ data: delivery.today(req.staff.riderId) });
+    }),
+  );
 
   // ---------- Butcher (and admin) ----------
   router.get(
@@ -271,6 +344,16 @@ function createApiRouter({ config, services, auth }) {
       const change = validateStatusChange(req.body);
       const order = await orders.changeStatus(idParam(req), change, req.staff);
       res.json({ data: order });
+    }),
+  );
+
+  // The shop decides what happens after a rider could not deliver.
+  router.post(
+    '/staff/orders/:id/attempt-resolution',
+    staffOnly,
+    handle(async (req, res) => {
+      const decision = validateAttemptResolution(req.body);
+      res.json({ data: await delivery.resolveAttempt(idParam(req), decision, req.staff) });
     }),
   );
 
@@ -361,6 +444,33 @@ function createApiRouter({ config, services, auth }) {
       }
       await payments.refund(id, order.statusReason || 'Order cancelled');
       res.json({ data: orders.getStaff(id) });
+    }),
+  );
+
+  // ---------- Admin: riders ----------
+  router.get(
+    '/admin/riders',
+    adminOnly,
+    handle((req, res) => {
+      res.set('Cache-Control', 'no-store');
+      res.json({ data: riders.listWithStats({ from: queryString(req, 'from'), to: queryString(req, 'to') }) });
+    }),
+  );
+
+  router.post(
+    '/admin/riders',
+    adminOnly,
+    handle(async (req, res) => {
+      res.status(201).json({ data: await riders.create(validateRiderInput(req.body)) });
+    }),
+  );
+
+  router.patch(
+    '/admin/riders/:id',
+    adminOnly,
+    handle(async (req, res) => {
+      const id = idParam(req);
+      res.json({ data: await riders.update(id, validateRiderInput(req.body, { partial: true })) });
     }),
   );
 

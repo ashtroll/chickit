@@ -11,6 +11,7 @@ products on or off for the day. The owner manages the catalogue and sees sales.
 | Order tracking | `/#track/<token>` (private link shown after checkout) | Customers |
 | Butcher panel | `/#butcher` | Shop staff (butcher password) |
 | Admin panel | `/#admin` | Owner (admin password) |
+| Rider panel | `/#rider` | Delivery riders (own phone number and password, added by the admin) |
 
 Contents
 
@@ -302,6 +303,7 @@ Linux, so no compiler is needed.
    - Storefront: http://localhost:3000/
    - Butcher panel: http://localhost:3000/#butcher
    - Admin panel: http://localhost:3000/#admin
+   - Rider panel: http://localhost:3000/#rider (add a rider first in Admin > Riders)
 
 6. Run the tests:
 
@@ -562,9 +564,16 @@ Keep the same `SESSION_SECRET` when restoring, or customers' old tracking links 
 - **Keep the panel open and the screen awake.** Browsers pause pages in the background;
   the panel catches up within seconds of being visible again, and will not re-alert for
   orders it has already announced.
-- **Each order:** Accept, Start preparing, Mark ready, Hand to rider, Mark delivered.
+- **Each order:** Accept, Start preparing, Mark ready. A rider on duty then gets a beep in
+  `/#rider`, picks the order up and finishes it with the 4-digit code from the customer's
+  order page. (No rider? "Send out without a rider" and "Mark delivered" still work.)
   Orders are already paid online. Reject (before accepting) or Cancel (after) always asks
   for a reason, which the customer sees, and refunds the customer in full automatically.
+- **Couldn't deliver:** the butcher board shows the rider's reason with **Send again**
+  (back to Ready for any rider) or **Cancel and refund**. After 5 wrong codes the order is
+  flagged too: call the customer, then mark it delivered or cancel it.
+- **Riders:** add, switch off or reset riders in `/#admin` > Riders, which also shows each
+  rider's deliveries, failed attempts and average delivery time for any dates.
 - **Owner:** `/#admin` shows today's orders and revenue, the full searchable order
   history, and product and price management. Changing a price never changes past orders.
 

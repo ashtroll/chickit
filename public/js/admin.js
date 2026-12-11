@@ -1,4 +1,5 @@
-// Admin panel (#admin): sales overview, searchable order history and product management.
+// Admin panel (#admin): sales overview, searchable order history, customers,
+// riders and product management.
 import { el, $, formatINR, formatKg, formatDateTime, createPoller, toast, confirmDialog, withBusy, showFieldErrors, paymentSummary } from './lib.js';
 import { getToken, staffApi, renderLogin, setStaffBar, logoutButton, tabBar, statusBadge, setConnectionBanner, receiptButton, downloadFile, STATUS_LABEL } from './staff-common.js';
 
@@ -14,6 +15,7 @@ let dashPoller = null;
 let currentTab = 'overview';
 const orderQuery = { q: '', status: '', from: '', to: '', page: 1 };
 const customerQuery = { q: '', consent: '', product: '', minOrders: '', activeDays: '', inactiveDays: '', page: 1 };
+const riderQuery = { from: '', to: '' };
 let productOptions = [];
 let searchTimer = null;
 let products = [];
@@ -173,7 +175,13 @@ function renderOrderTable(host, data) {
       el('td', {}, el('ul', { class: 'cell-list' }, o.items.map((i) => el('li', {}, `${i.name}: ${formatKg(i.quantityKg)}`)))),
       el('td', { class: 'num nowrap' }, formatINR(o.total)),
       el('td', {}, paymentCell(o)),
-      el('td', {}, statusBadge(o.status), o.statusReason ? el('p', { class: 'cell-note' }, o.statusReason) : null),
+      el(
+        'td',
+        {},
+        statusBadge(o.status),
+        o.statusReason ? el('p', { class: 'cell-note' }, o.statusReason) : null,
+        o.rider ? el('p', { class: 'cell-note' }, `${o.status === 'delivered' ? 'Delivered by' : 'Rider:'} ${o.rider.name}`) : null,
+      ),
       el('td', {}, receiptButton(ROLE, o, { onExpired })),
     ),
   );
@@ -649,6 +657,201 @@ function renderCustomersTab() {
   loadCustomers();
 }
 
+// ---------------- Riders ----------------
+function textField(id, name, label, attrs = {}, hint = '') {
+  return el(
+    'div',
+    { class: 'field' },
+    el('label', { for: id }, label),
+    el('input', { id, name, 'aria-describedby': `${id}-error${hint ? ` ${id}-hint` : ''}`, ...attrs }),
+    hint ? el('p', { class: 'field__hint', id: `${id}-hint` }, hint) : null,
+    el('p', { class: 'field__error', id: `${id}-error` }),
+  );
+}
+
+function riderForm() {
+  const alertBox = el('p', { class: 'form-alert', role: 'alert', hidden: true });
+  const submit = el('button', { type: 'submit', class: 'btn btn--primary' }, 'Add rider');
+  const form = el(
+    'form',
+    { class: 'rider-form', novalidate: true, 'aria-labelledby': 'rider-form-title' },
+    el('h3', { class: 'panel-subtitle', id: 'rider-form-title' }, 'Add a rider'),
+    alertBox,
+    el(
+      'div',
+      { class: 'rider-form__grid' },
+      textField('r-name', 'name', 'Name', { maxlength: 60, autocomplete: 'off', required: true }),
+      textField('r-phone', 'phone', 'Phone number', { type: 'tel', inputmode: 'numeric', maxlength: 17, autocomplete: 'off', required: true }),
+      textField('r-password', 'password', 'Password', { maxlength: 200, autocomplete: 'off', spellcheck: 'false', required: true }, 'At least 8 characters. Give it to the rider.'),
+      submit,
+    ),
+  );
+  form.addEventListener('submit', async (event) => {
+    event.preventDefault();
+    alertBox.hidden = true;
+    const body = Object.fromEntries(new FormData(form));
+    await withBusy(submit, async () => {
+      try {
+        const rider = await call('/api/admin/riders', { method: 'POST', body });
+        toast(`${rider.name} can now log in at /#rider with their phone number.`, 'success', 6000);
+        form.reset();
+        showFieldErrors(form, {}, 'r-');
+        loadRiders();
+      } catch (err) {
+        if (err.status === 401) return;
+        const first = showFieldErrors(form, err.details || {}, 'r-');
+        alertBox.textContent = err.message;
+        alertBox.hidden = false;
+        first?.focus();
+      }
+    });
+  });
+  return form;
+}
+
+function riderRangeFilters() {
+  const today = istToday();
+  if (!riderQuery.from) riderQuery.from = today;
+  if (!riderQuery.to) riderQuery.to = today;
+  const from = el('input', { id: 'rf-from', type: 'date', value: riderQuery.from, max: today });
+  const to = el('input', { id: 'rf-to', type: 'date', value: riderQuery.to, max: today });
+  const apply = () => {
+    riderQuery.from = from.value || today;
+    riderQuery.to = to.value || today;
+    loadRiders();
+  };
+  from.addEventListener('change', apply);
+  to.addEventListener('change', apply);
+  const quick = (label, days) =>
+    el('button', {
+      type: 'button',
+      class: 'btn btn--outline btn--sm',
+      text: label,
+      onclick: () => {
+        from.value = istToday(-days);
+        to.value = today;
+        apply();
+      },
+    });
+  return el(
+    'div',
+    { class: 'filters' },
+    el('div', { class: 'field' }, el('label', { for: 'rf-from' }, 'From'), from),
+    el('div', { class: 'field' }, el('label', { for: 'rf-to' }, 'To'), to),
+    el('div', { class: 'filters__quick' }, quick('Today', 0), quick('Last 7 days', 6), quick('Last 30 days', 29)),
+  );
+}
+
+async function updateRider(rider, body, done) {
+  try {
+    await call(`/api/admin/riders/${rider.id}`, { method: 'PATCH', body });
+    toast(done, 'success', 5000);
+    loadRiders();
+    return null;
+  } catch (err) {
+    return err.status === 401 ? null : err.message;
+  }
+}
+
+function switchRider(rider) {
+  if (!rider.isActive) {
+    updateRider(rider, { isActive: true }, `${rider.name} can log in again.`).then((problem) => problem && toast(problem, 'error', 5000));
+    return;
+  }
+  const carrying = rider.carrying ? ` ${rider.name} still has ${rider.carrying} order${rider.carrying === 1 ? '' : 's'} out for delivery; finish or cancel ${rider.carrying === 1 ? 'it' : 'them'} from the butcher board.` : '';
+  confirmDialog({
+    title: `Switch off ${rider.name}?`,
+    body: `They are logged out straight away and cannot log in until you switch them back on.${carrying}`,
+    confirmLabel: 'Switch off',
+    danger: true,
+    onConfirm: () => updateRider(rider, { isActive: false }, `${rider.name} is switched off.`),
+  });
+}
+
+function resetPassword(rider) {
+  const input = el('input', { id: 'reset-password', maxlength: 200, autocomplete: 'off', spellcheck: 'false', 'aria-describedby': 'reset-help' });
+  confirmDialog({
+    title: `New password for ${rider.name}`,
+    body: el(
+      'div',
+      { class: 'field' },
+      el('label', { for: 'reset-password' }, 'New password'),
+      input,
+      el('p', { class: 'field__hint', id: 'reset-help' }, 'At least 8 characters. They are logged out and must use the new password.'),
+    ),
+    confirmLabel: 'Save password',
+    onConfirm: () => {
+      if (input.value.length < 8) return 'The password must be at least 8 characters.';
+      return updateRider(rider, { password: input.value }, `${rider.name}'s password has been changed.`);
+    },
+  });
+}
+
+function renderRiderTable(host, list) {
+  if (!list.length) {
+    host.replaceChildren(el('p', { class: 'empty-state' }, 'No riders yet. Add one above; they log in at /#rider with their phone number.'));
+    return;
+  }
+  const rows = list.map((r) =>
+    el(
+      'tr',
+      {},
+      el('th', { scope: 'row' }, r.name, el('p', { class: 'cell-note' }, el('a', { href: `tel:+91${r.phone}` }, r.phone))),
+      el('td', {}, r.isActive ? (r.onDuty ? 'On duty' : 'Off duty') : 'Switched off'),
+      el('td', { class: 'num' }, String(r.delivered)),
+      el('td', { class: 'num' }, String(r.failedAttempts)),
+      el('td', { class: 'num nowrap' }, r.avgDeliveryMinutes === null ? 'None' : `${r.avgDeliveryMinutes} min`),
+      el('td', { class: 'num' }, String(r.carrying)),
+      el(
+        'td',
+        {},
+        el(
+          'div',
+          { class: 'cell-actions' },
+          el('button', { type: 'button', class: r.isActive ? 'btn btn--ghost btn--sm' : 'btn btn--outline btn--sm', text: r.isActive ? 'Switch off' : 'Switch on', onclick: () => switchRider(r) }),
+          el('button', { type: 'button', class: 'btn btn--ghost btn--sm', text: 'New password', onclick: () => resetPassword(r) }),
+        ),
+      ),
+    ),
+  );
+  host.replaceChildren(
+    el(
+      'div',
+      { class: 'table-scroll', tabindex: '0', role: 'region', 'aria-label': 'Riders table, scrolls sideways' },
+      el(
+        'table',
+        { class: 'data-table data-table--riders' },
+        el('thead', {}, el('tr', {}, ['Rider', 'Now', 'Delivered', 'Couldn\'t deliver', 'Avg. time', 'Out now', ''].map((h) => el('th', { scope: 'col' }, h)))),
+        el('tbody', {}, rows),
+      ),
+    ),
+  );
+}
+
+async function loadRiders() {
+  const host = $('#rider-results');
+  if (!host) return;
+  try {
+    const params = new URLSearchParams({ from: riderQuery.from, to: riderQuery.to });
+    const list = await call(`/api/admin/riders?${params}`);
+    if (currentTab !== 'riders') return;
+    renderRiderTable(host, list);
+  } catch (err) {
+    if (err.status !== 401) host.replaceChildren(el('p', { class: 'notice notice--error' }, err.message));
+  }
+}
+
+function renderRidersTab() {
+  panel().replaceChildren(
+    el('h2', { class: 'panel-title' }, 'Riders'),
+    el('p', { class: 'panel-lede' }, 'Each rider has their own login at /#rider. Numbers below count deliveries finished, failed attempts reported and the average time from pickup to the door, for the dates you choose.'),
+    riderForm(),
+    riderRangeFilters(),
+    el('div', { id: 'rider-results', 'aria-live': 'polite' }),
+  );
+  loadRiders();
+}
+
 // ---------------- Lifecycle ----------------
 function onExpired() {
   if (!active || awaitingLogin) return; // a second 401 while the login screen is already up
@@ -666,6 +869,7 @@ function selectTab(id) {
     dashPoller.start();
   } else if (id === 'orders') renderOrdersTab();
   else if (id === 'customers') renderCustomersTab();
+  else if (id === 'riders') renderRidersTab();
   else renderProductsTab();
 }
 
@@ -679,7 +883,7 @@ export async function startAdmin(message = '') {
     if (!active) return;
   }
   setStaffBar(ROLE, [logoutButton(ROLE, () => { stopAdmin(); startAdmin(); })]);
-  tabs = tabBar([{ id: 'overview', label: 'Overview' }, { id: 'orders', label: 'Orders' }, { id: 'customers', label: 'Customers' }, { id: 'products', label: 'Products' }], selectTab);
+  tabs = tabBar([{ id: 'overview', label: 'Overview' }, { id: 'orders', label: 'Orders' }, { id: 'customers', label: 'Customers' }, { id: 'riders', label: 'Riders' }, { id: 'products', label: 'Products' }], selectTab);
   $('#staff-root').replaceChildren(tabs.node, el('section', { id: 'staff-panel', class: 'staff-panel', role: 'tabpanel', tabindex: '-1' }));
   tabs.select(currentTab);
 }

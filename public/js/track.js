@@ -79,6 +79,26 @@ function timeline(order) {
   return el('ol', { class: 'timeline', 'aria-label': 'Order progress' }, steps);
 }
 
+/** The code the customer gives the rider at the door, on the same LED readout as the shop's scale. */
+function handover(code) {
+  return el(
+    'section',
+    { class: 'handover', 'aria-labelledby': 'handover-title' },
+    el('p', { class: 'handover__readout' }, el('span', { 'aria-hidden': 'true' }, code), el('span', { class: 'visually-hidden' }, code.split('').join(' '))),
+    el('h2', { class: 'handover__title', id: 'handover-title' }, 'Your delivery code'),
+    el('p', { class: 'handover__hint' }, 'Tell this code to the rider when your order arrives. They need it to hand over your order.'),
+  );
+}
+
+function riderCard(rider) {
+  return el(
+    'div',
+    { class: 'rider-card' },
+    el('p', {}, `${rider.firstName} is bringing your order`),
+    el('a', { class: 'btn btn--outline btn--sm', href: `tel:+91${rider.phone}` }, `Call ${rider.firstName}`),
+  );
+}
+
 const awaitingPayment = (order) => order.paymentMethod === 'online' && order.paymentStatus === 'pending' && !order.isClosed;
 
 /** Unpaid online order: the shop does not see it until it is paid. */
@@ -188,6 +208,8 @@ function render(order, token, shopPhone) {
     refund ? el('div', { class: 'notice track__section' }, refund) : null,
     unpaid ? payBox(order, token) : null,
     unpaid ? null : timeline(order),
+    order.rider ? riderCard(order.rider) : null,
+    order.deliveryCode && !unpaid ? handover(order.deliveryCode) : null,
     order.isClosed ? null : trackingLinkBox(`${location.origin}/#track/${token}`),
     el(
       'section',
@@ -220,6 +242,7 @@ function render(order, token, shopPhone) {
       el('p', {}, el('strong', {}, order.customerName), ` (${order.phoneMasked})`),
       el('p', { class: 'pre-line' }, order.address),
       order.landmark ? el('p', {}, `Landmark: ${order.landmark}`) : null,
+      order.hasLocation ? el('p', {}, 'You shared your exact location with the rider.') : null,
     ),
     shopPhone && !order.isClosed
       ? el('p', { class: 'track__section' }, 'Need to change or cancel? Call the shop on ', el('a', { href: telHref(shopPhone) }, shopPhone), '.')

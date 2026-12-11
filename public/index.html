@@ -126,6 +126,14 @@
           <p class="field__hint" id="c-address-hint">House or flat number, building, street and area.</p>
           <p class="field__error" id="c-address-error"></p>
         </div>
+        <div class="locate" id="locate" hidden>
+          <div class="locate__row">
+            <button type="button" class="btn btn--outline btn--sm" id="locate-btn">Use my current location</button>
+          </div>
+          <p class="locate__status" id="locate-status" role="status" aria-live="polite">Gives the rider an exact map pin to your door. Used only for this delivery.</p>
+          <input type="hidden" name="location">
+          <p class="field__error" id="c-location-error"></p>
+        </div>
         <details class="more-fields" id="more-fields">
           <summary>Add landmark, PIN code or a note</summary>
           <div class="more-fields__body">
