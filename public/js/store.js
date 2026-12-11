@@ -382,6 +382,7 @@ function renderCart() {
   $('#cart-subtotal').textContent = formatINR(subtotal);
   $('#cart-delivery').textContent = deliveryFee ? formatINR(deliveryFee) : 'Free';
   $('#cart-total').textContent = formatINR(total);
+  applyPayLimit(total);
   const empty = units === 0;
   renderScale(units / 2, total);
   if (state.loaded) renderReorder();
@@ -530,7 +531,7 @@ function setLocation(location, message) {
 }
 
 async function pinOnMap() {
-  const picked = await pickLocation({ current: state.location, areaCenter: state.config?.mapCenter || null });
+  const picked = await pickLocation({ current: state.location, areaCenter: state.config?.mapCenter || null, provider: state.config?.mapProvider || 'osm' });
   if (picked) setLocation(picked);
   $('#locate-btn').focus(); // the row was redrawn: keep keyboard users where they were
 }
@@ -599,14 +600,18 @@ function resetOtp() {
   setPlaceLabel();
 }
 
+/** How the code reaches the customer, for the words on screen. */
+const onWhatsApp = () => state.config.otpChannel === 'whatsapp';
+const otpBy = () => (onWhatsApp() ? 'on WhatsApp' : 'by SMS');
+
 async function sendCode(phone) {
   const alertBox = $('#checkout-alert');
   try {
     const result = await api('/api/otp/send', { method: 'POST', body: { phone }, retries: 0 });
     state.otp = { phone, challengeId: result.challengeId, resendAfter: result.resendAfter };
-    $('#otp-label').textContent = `Enter the 6-digit code sent to +91 ${phone.replace(/(\d{5})(\d{5})/, '$1 $2')}`;
+    $('#otp-label').textContent = `Enter the 6-digit code we sent ${otpBy()} to +91 ${phone.replace(/(\d{5})(\d{5})/, '$1 $2')}`;
     $('#c-otp-hint').textContent = result.devCode
-      ? `Development mode, no SMS is sent. Your code is ${result.devCode}.`
+      ? `Development mode, nothing is sent. Your code is ${result.devCode}.`
       : 'This confirms your mobile number so the rider can reach you.';
     $('#c-otp').value = '';
     showOtpError('');
@@ -617,7 +622,7 @@ async function sendCode(phone) {
     tickResend();
     $('#otp-box').scrollIntoView({ block: 'nearest' });
     $('#c-otp').focus();
-    toast('We sent you a code by SMS.', 'success');
+    toast(`We sent you a code ${otpBy()}.`, 'success');
   } catch (err) {
     if (err.code === 'OTP_COOLDOWN' && state.otp?.phone === phone) {
       $('#otp-box').hidden = false;
@@ -644,7 +649,7 @@ async function ensureVerified(phone) {
   const input = $('#c-otp');
   const code = input.value.replace(/\s/g, '');
   if (!/^\d{6}$/.test(code)) {
-    showOtpError('Enter the 6-digit code from the SMS.');
+    showOtpError(`Enter the 6-digit code from the ${onWhatsApp() ? 'WhatsApp message' : 'SMS'}.`);
     input.focus();
     return null;
   }
@@ -686,7 +691,8 @@ async function submitOrder(event) {
   const body = { ...values, items: lines.map((l) => ({ productId: l.product.id, quantityKg: l.kg })) };
 
   await withBusy($('#place-order'), async () => {
-    if (state.config.otpRequired) {
+    const otpFor = state.config.otpFor || (state.config.otpRequired ? 'all' : 'none');
+    if (otpFor === 'all' || (otpFor === 'cod' && values.paymentMethod !== 'online')) {
       const phone = normalizePhone(values.phone);
       const token = await ensureVerified(phone);
       if (!token) return;
@@ -802,6 +808,30 @@ function applyPaymentMethods() {
   $('.pay-options').classList.toggle('pay-options--single', methods.length === 1);
   $('#cart-total-label').textContent = methods.includes('online') ? 'Total' : 'Total to pay at delivery';
   $('#place-order').textContent = methods.length === 1 && methods[0] === 'online' ? 'Place order and pay' : 'Place order';
+  applyPayLimit(totals().total);
+}
+
+/**
+ * Cash and UPI on delivery are only for orders up to the shop's limit. Above it
+ * those options are greyed out with the reason, and online payment is chosen.
+ */
+function applyPayLimit(total) {
+  const max = state.config.codMaxAmount || 0;
+  const over = max > 0 && total > max;
+  for (const option of document.querySelectorAll('.pay-option[data-method="cod"], .pay-option[data-method="upi_on_delivery"]')) {
+    if (option.hidden) continue;
+    const input = option.querySelector('input');
+    input.disabled = over;
+    option.classList.toggle('is-unavailable', over);
+    option.querySelector('.pay-option__limit')?.remove();
+    if (over) {
+      option.querySelector('span').append(el('small', { class: 'pay-option__limit' }, `Only for orders up to ${formatINR(max)}. Please pay online.`));
+      if (input.checked) {
+        const online = document.querySelector('.pay-option[data-method="online"] input');
+        if (online && !online.disabled) online.checked = true;
+      }
+    }
+  }
 }
 
 /** One-time setup: DOM listeners for the static storefront markup, cart and shop config. */

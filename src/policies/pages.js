@@ -43,6 +43,10 @@ function facts(config) {
     // "call 98… or email …" with whatever is configured.
     reach: phone && email ? html`call ${phone} or email ${email}` : phone ? html`call ${phone}` : email ? html`email ${email}` : html`contact the shop`,
     fee: config.deliveryFeeRupees ? `₹${config.deliveryFeeRupees}` : null,
+    // Which outside services actually see data, so the policy names the real ones.
+    codeBy: config.smsProvider === 'whatsapp' ? 'on WhatsApp' : 'by SMS',
+    whatsapp: config.smsProvider === 'whatsapp',
+    googleMap: Boolean(config.googleMapsKey),
   };
 }
 
@@ -170,7 +174,7 @@ const PAGES = [
           ${row('What you ordered, and your note to the butcher', 'To prepare the order, give you a receipt, and keep the accounts the law requires.')}
           ${row('Payment record', 'The amount, payment status and Razorpay reference numbers, to confirm payment and pay refunds. Card numbers, UPI PINs and bank logins go only to Razorpay and never reach us.')}
           ${row('Your choice about offers', 'Whether you agreed to offers, and when you agreed or stopped them, as proof of your choice.')}
-          ${row('Phone verification (if switched on)', 'If we ask you to confirm your number with a code sent by SMS, we keep a scrambled copy of the code for a few minutes to check it.')}
+          ${row('Phone verification (if switched on)', `If we ask you to confirm your number with a code sent ${f.codeBy}, we keep a scrambled copy of the code for a few minutes to check it.`)}
         </dl>
         <p>We don't ask for your email, date of birth or any ID, and we don't use advertising cookies or tracking tools on this website.</p>
       </section>
@@ -192,8 +196,12 @@ const PAGES = [
           <li><strong>Our butcher and riders</strong>: your name, phone number, address, map pin and order, to prepare and deliver it.</li>
           <li><strong>Razorpay</strong>, our payment partner: the amount and the details you enter on the payment screen. Their own privacy policy covers what they do with them.</li>
           <li><strong>Our hosting provider</strong>, Amazon Web Services, which runs the computer this website and its records are stored on.</li>
-          <li><strong>OpenStreetMap</strong>, only if you open the map at checkout: it supplies the map pictures, so it sees your device's internet address and the area you look at, not your name, number or order.</li>
-          <li><strong>Our SMS provider</strong>, only if phone verification is switched on: your number, to send the code.</li>
+          ${f.googleMap
+            ? html`<li><strong>Google</strong> (Google Maps), only if you open the map at checkout: it supplies the map and satellite pictures, so it sees your device's internet address and the area you look at, not your name, number or order. If Google's map cannot load, <strong>OpenStreetMap</strong> supplies the pictures instead, and sees the same.</li>`
+            : html`<li><strong>OpenStreetMap</strong>, only if you open the map at checkout: it supplies the map pictures, so it sees your device's internet address and the area you look at, not your name, number or order.</li>`}
+          ${f.whatsapp
+            ? html`<li><strong>Meta (WhatsApp)</strong>, only if we ask you to confirm your number: your number, to send you the code on WhatsApp.</li>`
+            : html`<li><strong>Our SMS provider</strong>, only if we ask you to confirm your number: your number, to send the code.</li>`}
           <li><strong>Meta and Google</strong>, only if you agreed to offers: your mobile number (and PIN code for Meta), to show you our ads.</li>
           <li><strong>Government authorities</strong>, only when the law requires us to.</li>
         </ul>

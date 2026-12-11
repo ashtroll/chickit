@@ -479,6 +479,9 @@ p { margin: 0; }
 .pay-option input { width: 20px; height: 20px; margin: 0.15rem 0 0; accent-color: var(--accent); flex: none; }
 .pay-option span { display: grid; gap: 0.1rem; }
 .pay-option small { color: var(--ink-soft); font-size: 0.86rem; }
+.pay-option.is-unavailable { cursor: not-allowed; background: var(--surface); }
+.pay-option.is-unavailable strong { color: var(--ink-soft); }
+.pay-option .pay-option__limit { color: var(--ink); font-weight: 600; }
 /* One accepted method: show it as a plain note, not a lone radio button */
 .pay-options--single .pay-option { cursor: default; box-shadow: none; border-color: var(--rule); background: var(--surface); }
 .pay-options--single .pay-option input { display: none; }
@@ -620,6 +623,7 @@ body:has(.view.has-scale:not([hidden])) .toasts { bottom: calc(5.5rem + env(safe
 .map-dialog__map { position: relative; flex: 1; min-height: 0; background: var(--surface); }
 .map-dialog__canvas { position: absolute; inset: 0; background: var(--surface); outline: none; }
 .map-dialog__canvas:focus-visible { box-shadow: inset 0 0 0 3px var(--ink); }
+.map-dialog__frame { position: absolute; inset: 0; width: 100%; height: 100%; border: 0; display: block; }
 .map-dialog__status {
   padding: 0.75rem 1rem; min-height: 3.2rem; font-size: 0.95rem; font-weight: 600;
   border-top: 1px solid var(--rule); background: var(--paper-bright);

@@ -58,15 +58,27 @@ function loadConfig(env = process.env) {
     // the shop, or the middle of the delivery area. Empty: the map of India.
     shopLat: env.SHOP_LAT ? Number(env.SHOP_LAT) : null,
     shopLng: env.SHOP_LNG ? Number(env.SHOP_LNG) : null,
-    // Phone verification by one-time code (SMS) before an order is accepted.
-    // Off by default: online prepayment already proves the customer is real.
-    otpRequired: env.OTP_REQUIRED === 'true',
+    // Google Maps for the checkout pin (satellite view shows rooftops). Empty:
+    // the free OpenStreetMap picker. A browser key, restricted to this site.
+    googleMapsKey: (env.GOOGLE_MAPS_KEY || '').trim(),
+    // Phone verification by one-time code (WhatsApp or SMS) before an order is
+    // accepted. Off by default: online prepayment already proves the customer is real.
+    // OTP_REQUIRED: true = every order, cod = only orders paid on delivery
+    // (cash or UPI; online payment already proves the customer), false = never.
+    otpFor: { true: 'all', cod: 'cod', false: 'none', '': 'none' }[(env.OTP_REQUIRED || '').trim().toLowerCase()],
     smsProvider: (env.SMS_PROVIDER || 'console').trim().toLowerCase(),
     msg91AuthKey: (env.MSG91_AUTH_KEY || '').trim(),
     msg91TemplateId: (env.MSG91_TEMPLATE_ID || '').trim(),
     twilioAccountSid: (env.TWILIO_ACCOUNT_SID || '').trim(),
     twilioAuthToken: (env.TWILIO_AUTH_TOKEN || '').trim(),
     twilioFrom: (env.TWILIO_FROM || '').trim(),
+    // WhatsApp Cloud API (Meta): an approved "authentication" template with a
+    // copy-code button, sent from the business phone number below.
+    whatsappToken: (env.WHATSAPP_TOKEN || '').trim(),
+    whatsappPhoneNumberId: (env.WHATSAPP_PHONE_NUMBER_ID || '').trim(),
+    whatsappTemplate: (env.WHATSAPP_TEMPLATE || 'chickit_otp').trim(),
+    whatsappTemplateLang: (env.WHATSAPP_TEMPLATE_LANG || 'en').trim(),
+    whatsappApiVersion: (env.WHATSAPP_API_VERSION || 'v23.0').trim(),
     // Hard cap on codes sent per day (IST), protecting the SMS bill against abuse.
     otpDailyLimit: intFromEnv(env, 'OTP_DAILY_LIMIT', 300, { min: 1, max: 100000 }),
     // Codes requested per IP per 15 minutes (each phone also has its own limits).
@@ -77,6 +89,10 @@ function loadConfig(env = process.env) {
       .map((s) => s.trim())
       .filter(Boolean),
     // razorpay, or simulator (development only: a test button instead of real payment).
+    // Orders above this total (rupees) must be paid online: no cash or UPI on
+    // delivery, so a rider never carries a large sum or a large unpaid order.
+    // 0 = no limit.
+    codMaxRupees: intFromEnv(env, 'COD_MAX_ORDER', 1000, { min: 0, max: 1000000 }),
     paymentGateway: (env.PAYMENT_GATEWAY || (env.RAZORPAY_KEY_ID ? 'razorpay' : 'simulator')).trim().toLowerCase(),
     razorpayKeyId: (env.RAZORPAY_KEY_ID || '').trim(),
     razorpayKeySecret: (env.RAZORPAY_KEY_SECRET || '').trim(),
@@ -90,6 +106,8 @@ function loadConfig(env = process.env) {
   };
 
   const problems = [];
+  if (!config.otpFor) problems.push('OTP_REQUIRED must be true, cod or false');
+  config.otpRequired = config.otpFor === 'all' || config.otpFor === 'cod';
   if (config.butcherPassword.length < 8) problems.push('BUTCHER_PASSWORD must be at least 8 characters');
   if (config.adminPassword.length < 8) problems.push('ADMIN_PASSWORD must be at least 8 characters');
   if (config.butcherPassword && config.butcherPassword === config.adminPassword) {
@@ -137,7 +155,19 @@ function loadConfig(env = process.env) {
       problems.push('In production set PAYMENT_GATEWAY=razorpay with your Razorpay keys (the simulator takes no real money)');
     }
   }
-  if (!['console', 'msg91', 'twilio'].includes(config.smsProvider)) problems.push('SMS_PROVIDER must be console, msg91 or twilio');
+  if (!['console', 'msg91', 'twilio', 'whatsapp'].includes(config.smsProvider)) {
+    problems.push('SMS_PROVIDER must be console, whatsapp, msg91 or twilio');
+  }
+  if (config.smsProvider === 'whatsapp') {
+    if (!config.whatsappToken) problems.push('SMS_PROVIDER=whatsapp needs WHATSAPP_TOKEN (Meta access token)');
+    if (!/^\d{5,25}$/.test(config.whatsappPhoneNumberId)) problems.push('WHATSAPP_PHONE_NUMBER_ID must be the numeric Phone number ID from Meta');
+    if (!/^[a-z0-9_]{1,512}$/.test(config.whatsappTemplate)) problems.push('WHATSAPP_TEMPLATE must be a template name (lowercase letters, digits, _)');
+    if (!/^[a-z]{2,3}(_[A-Z]{2})?$/.test(config.whatsappTemplateLang)) problems.push('WHATSAPP_TEMPLATE_LANG must be a language code such as en or en_US');
+    if (!/^v\d{1,3}\.\d$/.test(config.whatsappApiVersion)) problems.push('WHATSAPP_API_VERSION must look like v23.0');
+  }
+  if (config.googleMapsKey && !/^[A-Za-z0-9_-]{20,100}$/.test(config.googleMapsKey)) {
+    problems.push('GOOGLE_MAPS_KEY does not look like a Google API key');
+  }
   if (config.smsProvider === 'msg91' && (!config.msg91AuthKey || !config.msg91TemplateId)) {
     problems.push('SMS_PROVIDER=msg91 needs MSG91_AUTH_KEY and MSG91_TEMPLATE_ID');
   }
@@ -145,13 +175,16 @@ function loadConfig(env = process.env) {
     problems.push('SMS_PROVIDER=twilio needs TWILIO_ACCOUNT_SID, TWILIO_AUTH_TOKEN and TWILIO_FROM');
   }
   if (isProduction && config.otpRequired && config.smsProvider === 'console') {
-    problems.push('In production set SMS_PROVIDER to msg91 or twilio (the console provider only prints codes to the log)');
+    problems.push('In production set SMS_PROVIDER to whatsapp, msg91 or twilio (the console provider only prints codes to the log)');
   }
   if (problems.length) {
     const err = new Error(`Invalid configuration:\n - ${problems.join('\n - ')}`);
     err.code = 'CONFIG_INVALID';
     throw err;
   }
+  // Without online payment there is nothing to send a large order to, so no limit.
+  if (!config.paymentMethods.includes('online')) config.codMaxRupees = 0;
+  config.otpChannel = config.smsProvider === 'whatsapp' ? 'whatsapp' : 'sms';
   return Object.freeze(config);
 }
 

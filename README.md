@@ -893,11 +893,13 @@ Fees: 2% + 18% GST per payment (about 2.36%) after Razorpay's new-merchant offer
 
 ### Phone verification (OTP)
 
-SMS verification is **off** by default (`OTP_REQUIRED=false`); everything below applies once
-you switch it on.
+Verification is **off** by default (`OTP_REQUIRED=false`); everything below applies once
+you switch it on. `OTP_REQUIRED=true` asks for a code on every order; `OTP_REQUIRED=cod`
+only on orders paid on delivery (cash or UPI), which are the ones a fake number can
+waste a delivery on, and keeps the messaging bill down.
 
-At checkout the first tap on **Place order** sends a 6-digit code by SMS to the number
-entered. The customer types it in (Android phones can fill it from the SMS), and the
+At checkout the first tap on **Place order** sends a 6-digit code (on WhatsApp or by SMS)
+to the number entered. The customer types it in (Android phones can fill it from the SMS), and the
 order goes through. A verified number stays verified for 30 minutes in that browser tab,
 so a second order soon after needs no new code. Orders and customer records note whether
 the number was verified.
@@ -910,6 +912,26 @@ the number was verified.
 | Per network | `OTP_RATE_LIMIT` codes per IP per 15 min (default 10) |
 | Daily budget | `OTP_DAILY_LIMIT` codes per day in total (default 300); after that checkout asks people to call the shop |
 | Storage | only an HMAC of each code and a SHA-256 of each verification token |
+
+**Setting up WhatsApp codes** (`SMS_PROVIDER=whatsapp`, Meta's WhatsApp Cloud API). Meta
+bills each authentication message (in India roughly 12-15 paise); `OTP_DAILY_LIMIT` caps
+the daily spend.
+
+1. At developers.facebook.com create an app (type Business) and add **WhatsApp**. Meta
+   gives you a free **test number** that can message up to 5 phone numbers you add: enough
+   to try the whole flow before paying anything.
+2. In WhatsApp Manager > Message templates, create a template named `chickit_otp`, category
+   **Authentication**, language English, with a **Copy code** button. Wait for approval.
+3. Create a **System User** in Meta Business Settings, give it the app and the WhatsApp
+   account, and generate a permanent token with `whatsapp_business_messaging`.
+4. Set `SMS_PROVIDER=whatsapp`, `WHATSAPP_TOKEN`, `WHATSAPP_PHONE_NUMBER_ID` (from API
+   Setup: the ID, not the number) and, if you named the template differently,
+   `WHATSAPP_TEMPLATE`. Place a test order with your own phone.
+5. To message real customers: add your own business number, finish Meta business
+   verification and add a payment method in Meta Business Settings.
+
+A number that is not on WhatsApp gets a clear message asking the customer to check it or
+call the shop.
 
 **Setting up SMS in India.** TRAI rules require every business SMS to come from a
 registered sender ID with an approved template (DLT registration). MSG91 guides you
@@ -931,17 +953,38 @@ In development, `SMS_PROVIDER=console` sends nothing: the code is shown on the c
 screen and in the server log. The server refuses to start in production with that
 setting while `OTP_REQUIRED=true`.
 
+### Cash on delivery and its limit
+
+`PAYMENT_METHODS=online,cod` offers cash on delivery next to online payment
+(`upi_on_delivery` adds paying the rider by UPI). Orders above `COD_MAX_ORDER` rupees
+(default 1000, `0` for no limit) must be paid online: checkout greys out the
+pay-on-delivery options with the reason, and the server refuses such orders as well
+(`PAY_ONLINE_REQUIRED`). The limit is ignored if online payment is not offered.
+
 ### Map pin at checkout
 
-Customers can tap **Pin your door on the map**. A map opens (Leaflet with OpenStreetMap
-tiles), **Find my location** brings it close to them, and they move the map until the
+Customers can tap **Pin your door on the map**. A map opens, **Find my location** brings it close to them, and they move the map until the
 fixed pin sits on their door, then confirm. The rider's **Directions** button opens Google
 Maps to that exact spot. The pin is optional, is deleted when the order closes, and a
 pin set while zoomed far out is refused (the map zooms in first).
 
+- **Google Maps** (when `GOOGLE_MAPS_KEY` is set): satellite view with road names, so
+  customers can pick out their own roof. It runs in its own page, `/map-pick`, inside an
+  iframe, because Google's script needs a looser Content-Security-Policy than the shop
+  (`'unsafe-eval'`, inline styles, many Google hosts). The storefront, staff panels and
+  payment step keep the strict policy. If Google refuses the key or does not load, the
+  map falls back to OpenStreetMap on its own.
+- **OpenStreetMap** (no key, free): Leaflet with OpenStreetMap tiles.
 - `SHOP_LAT` / `SHOP_LNG` set where the map opens when the phone can't find the customer.
 - Leaflet is served from `public/vendor/leaflet/` (no third-party script). Map pictures
   come from `tile.openstreetmap.org`, which is allowed in the Content-Security-Policy.
+- **Setting up the Google key without surprise bills.** Google Cloud needs a billing
+  account, but the Maps JavaScript API includes 10,000 free map loads a month, and a
+  map load happens only when a customer opens the pin map. In Google Cloud: enable
+  **Maps JavaScript API**; create an API key restricted to **Websites** (your domain
+  with `/*`, plus `http://localhost:3000/*` for testing) and to that one API; then in
+  APIs & Services > Maps JavaScript API > Quotas set **Map loads per day** to 300. That
+  stays under the free 10,000 a month, so the bill stays at zero.
 - OpenStreetMap's free tiles are fine for a small shop. Their tile policy asks heavy users
   to move to a paid tile provider; swapping is one URL in `public/js/mappin.js` (plus
   the CSP entry in `src/middleware/security.js`).

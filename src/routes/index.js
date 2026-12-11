@@ -114,10 +114,14 @@ function createApiRouter({ config, services, auth }) {
         deliveryFee: config.deliveryFeeRupees,
         shopPhone: config.shopPhone,
         otpRequired: config.otpRequired,
+        otpFor: config.otpFor,
+        otpChannel: config.otpChannel,
+        codMaxAmount: config.codMaxRupees,
         paymentMethods: config.paymentMethods,
         paymentGateway: config.paymentGateway,
         paymentTimeoutMinutes: config.paymentTimeoutMinutes,
         mapCenter: config.shopLat === null ? null : { lat: config.shopLat, lng: config.shopLng },
+        mapProvider: config.googleMapsKey ? 'google' : 'osm',
       },
     });
   });
@@ -136,8 +140,9 @@ function createApiRouter({ config, services, auth }) {
       const phoneVerified = otp.isVerified(req.body.phoneVerificationToken, input.phone);
       // A retry of an order that was already created is answered from the
       // original even if the verification has expired in the meantime.
-      if (config.otpRequired && !phoneVerified && !orders.hasIdempotencyKey(idempotencyKey)) {
-        throw new AppError(403, 'PHONE_NOT_VERIFIED', 'Please verify your mobile number with the code we send by SMS.');
+      const otpNeeded = config.otpFor === 'all' || (config.otpFor === 'cod' && input.paymentMethod !== 'online');
+      if (otpNeeded && !phoneVerified && !orders.hasIdempotencyKey(idempotencyKey)) {
+        throw new AppError(403, 'PHONE_NOT_VERIFIED', `Please verify your mobile number with the code we send by ${config.otpChannel === 'whatsapp' ? 'WhatsApp' : 'SMS'}.`);
       }
       const result = orders.create(input, idempotencyKey, { phoneVerified });
       if (result.order.paymentStatus === 'pending') {

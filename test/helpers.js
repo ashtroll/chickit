@@ -27,6 +27,8 @@ async function startServer(env = {}, { fetchImpl } = {}) {
     OTP_REQUIRED: 'false',
     OTP_RATE_LIMIT: '1000',
     PAYMENT_METHODS: 'online,cod,upi_on_delivery',
+    // The cash-on-delivery limit has its own tests (checkout-options.test.js).
+    COD_MAX_ORDER: '0',
     ...env,
   });
   const { app, db, services, stop } = await createApp(config, { logger: createLogger('silent'), ...(fetchImpl ? { fetchImpl } : {}) });

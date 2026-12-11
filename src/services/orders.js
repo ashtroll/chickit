@@ -44,6 +44,8 @@ const VISIBLE = "payment_status NOT IN ('pending', 'expired')";
 
 function createOrderService(db, config, logger, customers, payments) {
   const deliveryFeePaise = config.deliveryFeeRupees * 100;
+  const codMaxPaise = (config.codMaxRupees || 0) * 100;
+  const rupeeText = (paise) => `₹${(paise / 100).toLocaleString('en-IN')}`;
 
   // Tracking tokens: "<order number>.<HMAC>". The HMAC uses the server secret
   // plus a random per-order salt, so tokens cannot be guessed or forged from
@@ -303,6 +305,15 @@ function createOrderService(db, config, logger, customers, payments) {
     }
 
     const subtotal = lines.reduce((sum, l) => sum + l.lineTotal, 0);
+    // Large orders are paid online only: the rider never carries a big sum,
+    // and the shop is never left with a large unpaid order at the door.
+    if (input.paymentMethod !== 'online' && codMaxPaise && subtotal + deliveryFeePaise > codMaxPaise) {
+      throw conflict(
+        `Orders above ${rupeeText(codMaxPaise)} must be paid online. Please choose "Pay online".`,
+        'PAY_ONLINE_REQUIRED',
+        { codMaxRupees: config.codMaxRupees },
+      );
+    }
     let orderNumber = randomOrderNumber();
     while (stmt.orderNumberExists.get(orderNumber)) orderNumber = randomOrderNumber();
     const now = Date.now();

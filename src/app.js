@@ -22,6 +22,7 @@ const { securityHeaders, corsAndOriginGuard } = require('./middleware/security')
 const { requestLogger, apiNotFound, errorHandler } = require('./middleware/errors');
 const { createApiRouter } = require('./routes');
 const { createPolicyRouter } = require('./policies');
+const { createMapFrameRouter } = require('./mapframe');
 
 const PUBLIC_DIR = path.join(__dirname, '..', 'public');
 
@@ -111,6 +112,7 @@ async function createApp(config, { logger = createLogger(config.logLevel), fetch
 
   // Refunds, delivery, privacy, terms and contact pages (server-rendered).
   app.use(createPolicyRouter(config));
+  app.use(createMapFrameRouter(config));
 
   app.use(
     express.static(PUBLIC_DIR, {
