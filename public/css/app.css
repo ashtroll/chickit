@@ -601,3 +601,69 @@ body:has(.view.has-scale:not([hidden])) .toasts { bottom: calc(5.5rem + env(safe
 .locate__row a { color: var(--ink); font-weight: 700; text-underline-offset: 3px; }
 .locate__row .link-btn { font-size: 0.95rem; }
 .locate[hidden] { display: none; }
+
+/* ---------- Checkout map pin ----------
+   The pin stays fixed in the middle; the customer moves the map under it.
+   Full screen on phones (a map needs the room), a window on larger screens. */
+.map-dialog {
+  width: 100vw; max-width: 100vw; height: 100dvh; max-height: 100dvh; margin: 0; padding: 0;
+  border: 0; background: var(--paper); color: var(--ink);
+  display: none; flex-direction: column;
+}
+.map-dialog[open] { display: flex; }
+.map-dialog::backdrop { background: rgba(20, 32, 26, 0.55); }
+.map-dialog__head {
+  display: flex; align-items: center; justify-content: space-between; gap: 1rem;
+  padding: 0.75rem 1rem; border-bottom: 1px solid var(--rule);
+}
+.map-dialog__title { font-size: 1.6rem; font-stretch: 75%; letter-spacing: -0.03em; }
+.map-dialog__map { position: relative; flex: 1; min-height: 0; background: var(--surface); }
+.map-dialog__canvas { position: absolute; inset: 0; background: var(--surface); outline: none; }
+.map-dialog__canvas:focus-visible { box-shadow: inset 0 0 0 3px var(--ink); }
+.map-dialog__status {
+  padding: 0.75rem 1rem; min-height: 3.2rem; font-size: 0.95rem; font-weight: 600;
+  border-top: 1px solid var(--rule); background: var(--paper-bright);
+}
+.map-dialog__foot {
+  display: grid; grid-template-columns: 1fr 2fr; gap: 0.6rem;
+  padding: 0.75rem 1rem calc(0.75rem + env(safe-area-inset-bottom)); background: var(--paper-bright);
+}
+@media (min-width: 760px) {
+  .map-dialog {
+    width: min(760px, 92vw); height: min(680px, 88vh); margin: auto;
+    border-radius: var(--radius-lg); overflow: hidden; box-shadow: 0 24px 60px rgba(20, 32, 26, 0.3);
+  }
+  .map-dialog__foot { grid-template-columns: auto auto; justify-content: end; }
+}
+
+/* The pin: its tip marks the exact spot, the centre of the map */
+.map-pin {
+  position: absolute; left: 50%; top: 50%; z-index: 500; pointer-events: none;
+  width: 34px; height: 46px; transform: translate(-50%, -100%);
+  display: grid; justify-items: center;
+}
+.map-pin__head {
+  width: 34px; height: 34px; border-radius: 50% 50% 50% 0; transform: rotate(-45deg);
+  background: var(--accent); border: 3px solid #fff; box-shadow: 0 4px 10px rgba(20, 32, 26, 0.35);
+  display: grid; place-items: center;
+}
+.map-pin__head::after { content: ''; width: 10px; height: 10px; border-radius: 50%; background: #fff; }
+.map-pin__tip {
+  position: absolute; bottom: -4px; width: 10px; height: 5px; border-radius: 50%;
+  background: rgba(20, 32, 26, 0.45);
+}
+
+.map-findme {
+  position: absolute; right: 0.75rem; bottom: 2rem; z-index: 500;
+  background: var(--paper-bright); color: var(--ink); border-color: var(--ink);
+  box-shadow: 0 4px 14px rgba(20, 32, 26, 0.2);
+}
+.map-findme:hover:not(:disabled) { background: var(--ink); color: var(--paper); }
+.map-findme.is-busy::after { border-color: rgba(0, 0, 0, 0.18); border-top-color: var(--ink); }
+
+/* Leaflet details in the shop's style (leaflet.css loads with the map) */
+.map-dialog .leaflet-container { font-family: var(--font); background: var(--surface); }
+.map-dialog .leaflet-bar a { width: 40px; height: 40px; line-height: 40px; font-size: 1.3rem; color: var(--ink); }
+.map-dialog .leaflet-control-attribution { font-size: 0.7rem; }
+.map-dialog .map-accuracy { fill: var(--accent); fill-opacity: 0.12; stroke: var(--accent); stroke-opacity: 0.5; stroke-width: 1.5; }
+.map-dialog .map-you { fill: #1A73E8; fill-opacity: 1; stroke: #fff; stroke-width: 3; }

@@ -166,7 +166,7 @@ const PAGES = [
         <dl class="facts facts--wide">
           ${row('Name and mobile number', 'To deliver your order: the rider and the shop call this number. Orders from the same number are kept together as your customer record, so we can see what you have ordered before.')}
           ${row('Delivery address, landmark and PIN code', 'To deliver your order and check it is in our delivery area.')}
-          ${row('Map pin (only if you tap "Use my current location")', 'To guide the rider to your door. We delete it as soon as the order is delivered or cancelled.')}
+          ${row('Map pin (only if you pin your door on the map)', 'To guide the rider to your door. If you use "Find my location", your phone\'s position is used only to start the map near you; we keep just the spot you confirm, and delete it as soon as the order is delivered or cancelled.')}
           ${row('What you ordered, and your note to the butcher', 'To prepare the order, give you a receipt, and keep the accounts the law requires.')}
           ${row('Payment record', 'The amount, payment status and Razorpay reference numbers, to confirm payment and pay refunds. Card numbers, UPI PINs and bank logins go only to Razorpay and never reach us.')}
           ${row('Your choice about offers', 'Whether you agreed to offers, and when you agreed or stopped them, as proof of your choice.')}
@@ -192,6 +192,7 @@ const PAGES = [
           <li><strong>Our butcher and riders</strong>: your name, phone number, address, map pin and order, to prepare and deliver it.</li>
           <li><strong>Razorpay</strong>, our payment partner: the amount and the details you enter on the payment screen. Their own privacy policy covers what they do with them.</li>
           <li><strong>Our hosting provider</strong>, Amazon Web Services, which runs the computer this website and its records are stored on.</li>
+          <li><strong>OpenStreetMap</strong>, only if you open the map at checkout: it supplies the map pictures, so it sees your device's internet address and the area you look at, not your name, number or order.</li>
           <li><strong>Our SMS provider</strong>, only if phone verification is switched on: your number, to send the code.</li>
           <li><strong>Meta and Google</strong>, only if you agreed to offers: your mobile number (and PIN code for Meta), to show you our ads.</li>
           <li><strong>Government authorities</strong>, only when the law requires us to.</li>

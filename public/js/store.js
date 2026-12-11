@@ -1,5 +1,6 @@
 // Customer storefront: catalogue, cart drawer and checkout.
 import { takePayment } from './pay.js';
+import { pickLocation } from './mappin.js';
 import { el, $, api, ApiError, formatINR, formatKg, uuid, toast, withBusy, showFieldErrors, JUST_PLACED_KEY, telHref } from './lib.js';
 
 const CART_KEY = 'chickit.cart.v1';
@@ -421,6 +422,8 @@ function renderCart() {
 let lastFocus = null;
 function trapFocus(event) {
   const drawer = $('#cart-drawer');
+  // The map window sits above the drawer and handles its own keys (Escape closes only the map).
+  if ($('#map-dialog').open) return;
   if (event.key === 'Escape') {
     closeCart();
     return;
@@ -503,33 +506,19 @@ function readForm() {
 }
 
 // ---------------- Exact location (map pin for the rider) ----------------
-const POOR_ACCURACY_M = 150;
-const LOCATE_HINT = 'Gives the rider an exact map pin to your door. Used only for this delivery.';
+const LOCATE_HINT = 'Optional. The rider gets directions to your exact door. Used only for this delivery.';
 
 function renderLocate() {
   const box = $('#locate');
   const loc = state.location;
   box.classList.toggle('is-set', Boolean(loc));
-  $('#locate-btn').textContent = loc ? 'Update location' : 'Use my current location';
+  $('#locate-btn').textContent = loc ? 'Move the pin' : 'Pin your door on the map';
   const row = box.querySelector('.locate__row');
   row.replaceChildren(
     $('#locate-btn'),
-    ...(loc
-      ? [
-          el('a', { href: `https://www.google.com/maps?q=${loc.lat},${loc.lng}`, target: '_blank', rel: 'noopener' }, 'Check on map'),
-          el('button', { type: 'button', class: 'link-btn', text: 'Remove', onclick: () => setLocation(null, 'Location removed. The rider will use your address.') }),
-        ]
-      : []),
+    loc ? el('button', { type: 'button', class: 'link-btn', text: 'Remove', onclick: () => setLocation(null, 'Pin removed. The rider will use your address.') }) : null,
   );
-  if (loc) {
-    const metres = Math.round(loc.accuracy);
-    $('#locate-status').textContent =
-      metres > POOR_ACCURACY_M
-        ? `Location added, but only accurate to about ${metres} m. Make sure your address is complete.`
-        : `Location added, accurate to about ${metres} m. The rider gets an exact pin.`;
-  } else {
-    $('#locate-status').textContent = LOCATE_HINT;
-  }
+  $('#locate-status').textContent = loc ? 'Pin set on your door. The rider gets directions to this exact spot.' : LOCATE_HINT;
 }
 
 function setLocation(location, message) {
@@ -540,29 +529,10 @@ function setLocation(location, message) {
   if (message) $('#locate-status').textContent = message;
 }
 
-function locateMe() {
-  const button = $('#locate-btn');
-  button.disabled = true;
-  button.classList.add('is-busy');
-  $('#locate-status').textContent = 'Finding your location…';
-  const done = () => {
-    button.disabled = false;
-    button.classList.remove('is-busy');
-  };
-  navigator.geolocation.getCurrentPosition(
-    (pos) => {
-      done();
-      setLocation({ lat: pos.coords.latitude, lng: pos.coords.longitude, accuracy: pos.coords.accuracy });
-    },
-    (err) => {
-      done();
-      $('#locate-status').textContent =
-        err.code === err.PERMISSION_DENIED
-          ? 'Location permission was refused. You can still order with your address.'
-          : 'Could not find your location. You can still order with your address.';
-    },
-    { enableHighAccuracy: true, timeout: 15000, maximumAge: 60000 },
-  );
+async function pinOnMap() {
+  const picked = await pickLocation({ current: state.location, areaCenter: state.config?.mapCenter || null });
+  if (picked) setLocation(picked);
+  $('#locate-btn').focus(); // the row was redrawn: keep keyboard users where they were
 }
 
 /** Mirrors the server rules so customers get instant feedback; the server re-checks everything. */
@@ -861,11 +831,8 @@ async function initStore() {
     resetOtp();
     $('#c-phone').focus();
   });
-  // Browsers only share location on HTTPS (or localhost).
-  if ('geolocation' in navigator && window.isSecureContext) {
-    $('#locate').hidden = false;
-    $('#locate-btn').addEventListener('click', locateMe);
-  }
+  // The map works everywhere; "Find my location" inside it needs HTTPS (or localhost).
+  $('#locate-btn').addEventListener('click', pinOnMap);
   $('#scale-open').addEventListener('click', openCart);
   $('#scale-checkout').addEventListener('click', () => {
     openCart();

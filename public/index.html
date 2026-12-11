@@ -135,11 +135,11 @@
           <p class="field__hint" id="c-address-hint">House or flat number, building, street and area.</p>
           <p class="field__error" id="c-address-error"></p>
         </div>
-        <div class="locate" id="locate" hidden>
+        <div class="locate" id="locate">
           <div class="locate__row">
-            <button type="button" class="btn btn--outline btn--sm" id="locate-btn">Use my current location</button>
+            <button type="button" class="btn btn--outline btn--sm" id="locate-btn" aria-haspopup="dialog" aria-controls="map-dialog">Pin your door on the map</button>
           </div>
-          <p class="locate__status" id="locate-status" role="status" aria-live="polite">Gives the rider an exact map pin to your door. Used only for this delivery.</p>
+          <p class="locate__status" id="locate-status" role="status" aria-live="polite">Optional. The rider gets directions to your exact door. Used only for this delivery.</p>
           <input type="hidden" name="location">
           <p class="field__error" id="c-location-error"></p>
         </div>
@@ -239,6 +239,30 @@
     <div class="conn-banner" id="conn-banner" role="status" hidden></div>
     <main class="staff-main" id="staff-root" tabindex="-1"></main>
   </div>
+
+  <!-- Checkout map pin (public/js/mappin.js) -->
+  <dialog class="map-dialog" id="map-dialog" aria-labelledby="map-title" aria-describedby="map-status">
+    <div class="map-dialog__head">
+      <h2 class="map-dialog__title" id="map-title">Pin your door</h2>
+      <button type="button" class="icon-btn" id="map-close" aria-label="Close the map">
+        <svg aria-hidden="true" viewBox="0 0 24 24" width="22" height="22"><path d="M6 6l12 12M18 6 6 18" stroke="currentColor" stroke-width="2.4" stroke-linecap="round"/></svg>
+      </button>
+    </div>
+    <div class="map-dialog__map">
+      <div class="map-dialog__canvas" id="map-canvas" role="application" aria-label="Map. Drag or use the arrow keys to move it, plus and minus to zoom."></div>
+      <!-- Fixed in the middle: the map moves under it -->
+      <div class="map-pin" aria-hidden="true"><span class="map-pin__head"></span><span class="map-pin__tip"></span></div>
+      <button type="button" class="btn btn--sm map-findme" id="map-findme">
+        <svg aria-hidden="true" viewBox="0 0 24 24" width="18" height="18"><circle cx="12" cy="12" r="4" fill="none" stroke="currentColor" stroke-width="2"/><path d="M12 2v3M12 19v3M2 12h3M19 12h3" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg>
+        Find my location
+      </button>
+    </div>
+    <p class="map-dialog__status" id="map-status" role="status" aria-live="polite"></p>
+    <div class="map-dialog__foot">
+      <button type="button" class="btn btn--outline" id="map-cancel">Cancel</button>
+      <button type="button" class="btn btn--primary" id="map-confirm">Confirm this spot</button>
+    </div>
+  </dialog>
 
   <!-- Shared UI -->
   <div class="toasts" id="toasts" aria-live="polite" aria-atomic="false"></div>
