@@ -41,6 +41,11 @@ function securityHeaders(config) {
     // only the origin is sent cross-site, never paths (tracking tokens are in the hash anyway).
     referrerPolicy: { policy: 'strict-origin-when-cross-origin' },
     crossOriginEmbedderPolicy: false,
+    // Razorpay Checkout opens the bank / OTP page in a pop-up and waits for it
+    // to report back. Helmet's default "same-origin" cuts that link, so every
+    // card payment that needs a bank step looks failed. This still stops other
+    // sites from reaching into our window.
+    crossOriginOpenerPolicy: { policy: 'same-origin-allow-popups' },
   });
 }
 
