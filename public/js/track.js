@@ -241,6 +241,7 @@ function render(order, token, shopPhone) {
       el('h2', { id: 'track-addr-title' }, 'Delivering to'),
       el('p', {}, el('strong', {}, order.customerName), ` (${order.phoneMasked})`),
       el('p', { class: 'pre-line' }, order.address),
+      order.areaName ? el('p', {}, `Area: ${order.areaName}`) : null,
       order.landmark ? el('p', {}, `Landmark: ${order.landmark}`) : null,
       order.hasLocation ? el('p', {}, 'You shared your exact location with the rider.') : null,
     ),

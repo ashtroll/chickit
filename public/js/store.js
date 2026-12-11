@@ -347,7 +347,7 @@ function renderReorder() {
 }
 
 // ---------------- Saved delivery details ----------------
-const SAVED_FIELDS = ['customerName', 'phone', 'address', 'landmark', 'pincode'];
+const SAVED_FIELDS = ['customerName', 'phone', 'address', 'area', 'landmark', 'pincode'];
 function restoreDetails() {
   let saved = null;
   try {
@@ -357,6 +357,7 @@ function restoreDetails() {
   }
   if (!saved || typeof saved !== 'object') return;
   const form = $('#checkout-form');
+  // A saved area the shop no longer serves matches no option, so the list stays on "Choose your area".
   for (const name of SAVED_FIELDS) {
     if (typeof saved[name] === 'string' && !form.elements[name].value) form.elements[name].value = saved[name].slice(0, 300);
   }
@@ -490,6 +491,27 @@ function showCheckoutStep() {
 }
 
 // ---------------- Checkout ----------------
+// The shop's delivery areas. With none set up, the field stays hidden and is not needed.
+const NOT_LISTED = 'not-listed';
+const notServedMessage = () =>
+  `Sorry, we don't deliver to your area yet.${state.config.shopPhone ? ` Call ${state.config.shopPhone} to check.` : ''}`;
+
+function applyAreas() {
+  const areas = state.config.areas || [];
+  const select = $('#c-area');
+  $('#area-field').hidden = !areas.length;
+  select.required = areas.length > 0;
+  select.replaceChildren(
+    el('option', { value: '' }, 'Choose your area'),
+    ...areas.map((name) => el('option', { value: name }, name)),
+    areas.length ? el('option', { value: NOT_LISTED }, 'My area is not listed') : null,
+  );
+  select.addEventListener('change', () => {
+    $('#c-area-error').textContent = select.value === NOT_LISTED ? notServedMessage() : '';
+    select.setAttribute('aria-invalid', String(select.value === NOT_LISTED));
+  });
+}
+
 function readForm() {
   const form = $('#checkout-form');
   const data = new FormData(form);
@@ -497,6 +519,7 @@ function readForm() {
     customerName: String(data.get('customerName') || '').trim(),
     phone: String(data.get('phone') || '').trim(),
     address: String(data.get('address') || '').trim(),
+    area: String(data.get('area') || ''),
     landmark: String(data.get('landmark') || '').trim(),
     pincode: String(data.get('pincode') || '').trim(),
     notes: String(data.get('notes') || '').trim(),
@@ -544,6 +567,10 @@ function validateForm(v) {
   if (!/^(?:\+91|91|0)?[6-9]\d{9}$/.test(v.phone.replace(/[\s-]/g, ''))) errors.phone = 'Enter a valid 10-digit Indian mobile number.';
   if (v.address.length < 10) errors.address = 'Enter your full address (at least 10 characters).';
   else if (v.address.length > 300) errors.address = 'Address must be at most 300 characters.';
+  if (state.config.areas?.length) {
+    if (!v.area) errors.area = 'Choose your area.';
+    else if (v.area === NOT_LISTED) errors.area = notServedMessage();
+  }
   if (v.landmark.length > 100) errors.landmark = 'Landmark must be at most 100 characters.';
   if (v.pincode && !/^[1-9]\d{5}$/.test(v.pincode)) errors.pincode = 'PIN code must be 6 digits.';
   if (v.notes.length > 200) errors.notes = 'Note must be at most 200 characters.';
@@ -878,6 +905,7 @@ async function initStore() {
     /* defaults are fine */
   }
   applyPaymentMethods();
+  applyAreas();
   restoreDetails();
   const fee = state.config.deliveryFee;
   $('#delivery-note').textContent = fee ? `Delivery ${formatINR(fee)}` : 'Free delivery';

@@ -17,6 +17,7 @@ const { createSmsSender } = require('./services/sms');
 const { createPaymentService } = require('./services/payments');
 const { createRiderService } = require('./services/riders');
 const { createDeliveryService } = require('./services/delivery');
+const { createZoneService } = require('./services/zones');
 const { createAuth } = require('./middleware/auth');
 const { securityHeaders, corsAndOriginGuard } = require('./middleware/security');
 const { requestLogger, apiNotFound, errorHandler } = require('./middleware/errors');
@@ -32,17 +33,19 @@ async function createApp(config, { logger = createLogger(config.logLevel), fetch
 
   const customers = createCustomerService(db, logger);
   const payments = createPaymentService(db, config, logger, { fetchImpl });
+  const zones = createZoneService(db, logger);
   const services = {
     uploadsDir,
     sessions: createSessionService(db, config),
     products: createProductService(db, uploadsDir, logger),
     customers,
     payments,
-    orders: createOrderService(db, config, logger, customers, payments),
+    zones,
+    orders: createOrderService(db, config, logger, customers, payments, zones),
     otp: createOtpService(db, config, createSmsSender(config, logger), logger),
     riders: createRiderService(db, logger),
   };
-  services.delivery = createDeliveryService(db, logger, services.orders, services.riders);
+  services.delivery = createDeliveryService(db, config, logger, services.orders, services.riders, zones);
   const auth = createAuth(services.sessions);
 
   const app = express();

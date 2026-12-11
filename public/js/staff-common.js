@@ -230,3 +230,11 @@ export function preserveFocus(root, render) {
   render();
   if (key) root.querySelector(`[data-focus-key="${CSS.escape(key)}"]`)?.focus();
 }
+
+/** Coloured zone label for staff screens ("Civil Lines"). Colour comes from the shop's fixed palette. */
+export function zoneTag(zone, { large = false } = {}) {
+  if (!zone) return null;
+  const tag = el('span', { class: `zone-tag${large ? ' zone-tag--lg' : ''}` }, zone.name);
+  tag.style.setProperty('--zone', zone.color);
+  return tag;
+}

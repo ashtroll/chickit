@@ -1,8 +1,10 @@
 // Rider panel (#rider): a phone-first screen for taking Ready orders to the door.
-// One delivery on screen at a time, big buttons, and the customer's 4-digit code
-// to finish. The server decides what a rider may see and do; this only mirrors it.
+// Ready orders are grouped by delivery zone so a rider can take a zone's orders
+// in one trip (up to the shop's orders-per-trip limit). One stop on screen at a
+// time, big buttons, and the customer's 4-digit code to finish. The server
+// decides what a rider may see and do; this only mirrors it.
 import { el, $, api, formatINR, formatKg, formatTime, timeAgo, createPoller, toast, confirmDialog, withBusy } from './lib.js';
-import { getToken, saveToken, staffApi, setStaffBar, logoutButton, tabBar, setConnectionBanner, preserveFocus } from './staff-common.js';
+import { getToken, saveToken, staffApi, setStaffBar, logoutButton, tabBar, setConnectionBanner, preserveFocus, zoneTag } from './staff-common.js';
 import { createAlerts } from './alerts.js';
 
 const ROLE = 'rider';
@@ -25,7 +27,7 @@ let call = null;
 let tabs = null;
 let dutyButton = null;
 const view = { tab: 'deliveries', current: null };
-let board = { onDuty: false, ready: [], mine: [], riderName: '' };
+let board = { onDuty: false, tripMaxOrders: 3, ready: [], mine: [], riderName: '' };
 let seenReady = null; // "id:readyAt" keys already announced (null until the first poll)
 let lastRendered = '';
 
@@ -35,13 +37,25 @@ const plural = (n, word) => `${n} ${word}${n === 1 ? '' : 's'}`;
 const bagSummary = (items) => `${plural(items.length, 'item')}, ${formatKg(items.reduce((sum, i) => sum + i.quantityKg, 0))}`;
 const itemList = (items) => el('ul', { class: 'bag-list' }, items.map((i) => el('li', {}, el('span', {}, i.name), el('strong', {}, formatKg(i.quantityKg)))));
 
-/** Google Maps directions: to the exact pin when the customer shared one, else to the typed address. */
-function navigateUrl(order) {
-  const destination = order.location
+/** Where Google Maps should go: the exact pin when the customer shared one, else the typed address. */
+const placeOf = (order) =>
+  order.location
     ? `${order.location.lat},${order.location.lng}`
-    : [order.address.replace(/\s*\n\s*/g, ', '), order.landmark, order.pincode].filter(Boolean).join(', ');
-  return `https://www.google.com/maps/dir/?api=1&destination=${encodeURIComponent(destination)}`;
+    : [order.address.replace(/\s*\n\s*/g, ', '), order.areaName, order.landmark, order.pincode].filter(Boolean).join(', ');
+
+/** Google Maps directions to one stop. */
+const navigateUrl = (order) => `https://www.google.com/maps/dir/?api=1&destination=${encodeURIComponent(placeOf(order))}`;
+
+/** One Google Maps route through every stop, in the order listed (a plain link: no key, no cost). */
+function routeUrl(stops) {
+  const places = stops.map(placeOf);
+  const params = new URLSearchParams({ api: '1', destination: places.pop(), travelmode: 'driving' });
+  if (places.length) params.set('waypoints', places.join('|'));
+  return `https://www.google.com/maps/dir/?${params}`;
 }
+
+/** How many more orders this rider may take now. */
+const room = () => Math.max(0, board.tripMaxOrders - board.mine.length);
 
 function payLine(order) {
   if (!order.collect) return el('p', { class: 'slip__pay' }, 'Paid online. Collect nothing.');
@@ -145,6 +159,37 @@ function pickupDialog(order) {
   });
 }
 
+/** Takes several ready orders (one zone's trip) after the rider checks every bag. */
+function tripDialog(zone, orders) {
+  confirmDialog({
+    title: `Take ${orders.length} orders${zone ? ` for ${zone.name}` : ''}?`,
+    body: el(
+      'div',
+      { class: 'trip-check' },
+      el('p', {}, 'Check every bag before you leave:'),
+      orders.map((o) =>
+        el('div', { class: 'trip-check__bag' }, el('p', { class: 'trip-check__num' }, o.orderNumber, o.areaName ? el('span', {}, o.areaName) : null), itemList(o.items)),
+      ),
+    ),
+    confirmLabel: `Picked up all ${orders.length}, start trip`,
+    onConfirm: async () => {
+      try {
+        const result = await call('/api/rider/trips', { method: 'POST', body: { orderIds: orders.map((o) => o.id) } });
+        view.current = result.mine[0]?.id ?? null;
+        const n = result.picked.length;
+        const skipped = result.skipped.length
+          ? ` ${result.skipped.join(', ')} ${result.skipped.length === 1 ? 'was' : 'were'} taken by another rider: leave ${result.skipped.length === 1 ? 'that bag' : 'those bags'} at the shop.`
+          : '';
+        toast(`${n} ${n === 1 ? 'order is' : 'orders are'} yours. Stops are listed nearest first.${skipped}`, 'success', 7000);
+      } catch (err) {
+        if (err.status !== 401) toast(err.message, 'error', 6000);
+      }
+      await poller?.refresh();
+      return null;
+    },
+  });
+}
+
 function codeDialog(order) {
   const input = el('input', {
     id: 'code-input',
@@ -225,16 +270,22 @@ function attemptDialog(order) {
 }
 
 // ---------------- Deliveries tab ----------------
-function deliverySlip(o) {
+function deliverySlip(o, stop, stops) {
   return el(
     'article',
     { class: 'slip', 'aria-labelledby': `slip-${o.id}` },
-    el('header', { class: 'slip__head' }, el('h3', { class: 'slip__num', id: `slip-${o.id}` }, o.orderNumber), el('p', { class: 'slip__time' }, `Picked up ${timeAgo(o.pickedUpAt)}`)),
+    el(
+      'header',
+      { class: 'slip__head' },
+      el('h3', { class: 'slip__num', id: `slip-${o.id}` }, stops > 1 ? el('span', { class: 'slip__stop' }, `Stop ${stop} of ${stops}`) : null, o.orderNumber),
+      el('p', { class: 'slip__time' }, `Picked up ${timeAgo(o.pickedUpAt)}`),
+    ),
     payLine(o),
     el(
       'div',
       { class: 'slip__to' },
       el('p', { class: 'slip__name' }, o.customerName),
+      o.areaName || o.zone ? el('p', { class: 'slip__area' }, zoneTag(o.zone), o.areaName && o.areaName !== o.zone?.name ? o.areaName : null) : null,
       el('p', { class: 'slip__addr pre-line' }, o.address),
       o.landmark ? el('p', { class: 'slip__landmark' }, el('span', { class: 'slip__label' }, 'Landmark'), o.landmark) : null,
       o.pincode || o.location
@@ -271,12 +322,12 @@ function deliverySlip(o) {
   );
 }
 
-/** Switches between several orders carried at once (lunch and dinner peaks). */
+/** Switches between the stops of a trip, listed in route order. */
 function switcher(mine) {
   return el(
     'div',
-    { class: 'segmented', role: 'group', 'aria-label': 'Your deliveries' },
-    mine.map((o) =>
+    { class: 'segmented', role: 'group', 'aria-label': 'Your stops, nearest first' },
+    mine.map((o, i) =>
       el('button', {
         type: 'button',
         class: 'segmented__btn',
@@ -286,8 +337,73 @@ function switcher(mine) {
           view.current = o.id;
           renderDeliveries();
         },
-      }, o.orderNumber, o.openAttempt ? ' (reported)' : ''),
+      }, `${i + 1}. ${o.orderNumber}`, o.openAttempt ? ' (reported)' : ''),
     ),
+  );
+}
+
+/** Trip at a glance: stops, total cash, and one route through every stop. */
+function tripBar(mine) {
+  const cash = mine.reduce((sum, o) => sum + o.collect, 0);
+  const unpinned = mine.filter((o) => !o.location).length;
+  return el(
+    'div',
+    { class: 'trip-bar' },
+    el(
+      'p',
+      { class: 'trip-bar__facts' },
+      el('strong', {}, plural(mine.length, 'stop')),
+      cash ? el('span', { class: 'trip-bar__cash' }, `Collect ${formatINR(cash)} in total`) : el('span', {}, 'All paid online'),
+    ),
+    el('a', { class: 'btn btn--dark btn--block', href: routeUrl(mine), target: '_blank', rel: 'noopener', dataset: { focusKey: 'route' } }, 'Route for all stops in Google Maps'),
+    unpinned
+      ? el('p', { class: 'trip-bar__hint' }, unpinned === mine.length ? 'No customer shared a map pin: stops are in pickup order.' : `${unpinned === 1 ? 'One stop has' : `${unpinned} stops have`} no map pin and ${unpinned === 1 ? 'is' : 'are'} listed last. Tap any stop to do it first.`)
+      : null,
+  );
+}
+
+/** Ready orders by zone: the busiest zone first, orders with no zone last. */
+function readyGroups(ready) {
+  const groups = new Map();
+  for (const o of ready) {
+    const key = o.zone ? o.zone.id : 0;
+    if (!groups.has(key)) groups.set(key, { zone: o.zone, orders: [] });
+    groups.get(key).orders.push(o);
+  }
+  return [...groups.values()].sort((a, b) => Number(!a.zone) - Number(!b.zone) || b.orders.length - a.orders.length);
+}
+
+function zoneGroup(group) {
+  const space = room();
+  const take = group.orders.slice(0, space); // the longest-waiting orders first
+  const kg = group.orders.reduce((sum, o) => sum + o.totalKg, 0);
+  const name = group.zone ? group.zone.name : 'No area chosen';
+  const key = group.zone ? group.zone.id : 0;
+  return el(
+    'section',
+    { class: 'zone-group', 'aria-labelledby': `zone-${key}` },
+    el(
+      'header',
+      { class: 'zone-group__head' },
+      el(
+        'div',
+        { class: 'zone-group__title' },
+        el('h3', { id: `zone-${key}`, class: 'zone-group__name' }, group.zone ? zoneTag(group.zone, { large: true }) : name),
+        el('p', { class: 'zone-group__facts' }, `${plural(group.orders.length, 'order')} ready · ${formatKg(kg)}`),
+      ),
+      group.orders.length > 1 && space > 1
+        ? el('button', {
+            type: 'button',
+            class: 'btn btn--primary zone-group__take',
+            disabled: !board.onDuty,
+            dataset: { focusKey: `trip-${key}` },
+            text: take.length === group.orders.length ? `Take all ${take.length}` : `Take ${take.length}`,
+            'aria-label': `Take ${take.length} orders for ${name}`,
+            onclick: () => tripDialog(group.zone, take),
+          })
+        : null,
+    ),
+    el('ul', { class: 'pickup-list' }, group.orders.map(pickupRow)),
   );
 }
 
@@ -300,13 +416,13 @@ function pickupRow(o) {
       'div',
       { class: 'pickup__info' },
       el('p', { class: 'pickup__num' }, o.orderNumber, el('span', { class: `pickup__wait${wait >= LATE_MINUTES ? ' is-late' : ''}` }, wait ? `ready ${wait} min` : 'just ready')),
-      el('p', { class: 'pickup__area' }, [o.pincode, o.landmark].filter(Boolean).join(' · ') || 'No PIN or landmark given'),
+      el('p', { class: 'pickup__area' }, [o.areaName, o.landmark, o.pincode].filter(Boolean).join(' · ') || 'No area or landmark given'),
       el('p', { class: 'pickup__bag' }, bagSummary(o.items)),
     ),
     el('button', {
       type: 'button',
       class: 'btn btn--primary pickup__go',
-      disabled: !board.onDuty,
+      disabled: !board.onDuty || !room(),
       dataset: { focusKey: `pick-${o.id}` },
       text: 'Pick up',
       'aria-label': `Pick up ${o.orderNumber}`,
@@ -325,6 +441,7 @@ function renderDeliveries() {
   const { mine, ready } = board;
   if (!mine.some((o) => o.id === view.current)) view.current = mine[0]?.id ?? null;
   const current = mine.find((o) => o.id === view.current);
+  const space = room();
 
   preserveFocus(host, () =>
     host.replaceChildren(
@@ -341,17 +458,27 @@ function renderDeliveries() {
           ? el(
               'section',
               { class: 'rider-section', 'aria-labelledby': 'on-way-title' },
-              el('h2', { class: 'rider-section__title', id: 'on-way-title' }, mine.length > 1 ? `On the way (${mine.length})` : 'On the way'),
+              el('h2', { class: 'rider-section__title', id: 'on-way-title' }, mine.length > 1 ? `Your trip (${mine.length} stops)` : 'On the way'),
+              mine.length > 1 ? tripBar(mine) : null,
               mine.length > 1 ? switcher(mine) : null,
-              deliverySlip(current),
+              deliverySlip(current, mine.indexOf(current) + 1, mine.length),
             )
           : null,
         el(
           'section',
           { class: 'rider-section', 'aria-labelledby': 'ready-title' },
           el('h2', { class: 'rider-section__title', id: 'ready-title' }, `Ready for pickup (${ready.length})`),
+          ready.length && board.onDuty
+            ? el(
+                'p',
+                { class: `carry-note${space ? '' : ' is-full'}` },
+                space
+                  ? `You can take ${plural(space, 'more order')} (up to ${board.tripMaxOrders} at a time).`
+                  : `You are carrying ${board.tripMaxOrders}, the most per trip. Deliver one to take more.`,
+              )
+            : null,
           ready.length
-            ? el('ul', { class: 'pickup-list' }, ready.map(pickupRow))
+            ? readyGroups(ready).map(zoneGroup)
             : el('p', { class: 'empty-state' }, board.onDuty ? 'Nothing ready yet. This page checks every 5 seconds and beeps when an order is ready.' : 'Nothing ready right now.'),
         ),
       ].filter(Boolean),
@@ -378,6 +505,7 @@ async function loadToday() {
         el(
           'dl',
           { class: 'metrics' },
+          metric('Trips', String(day.trips)),
           metric('Delivered', String(day.delivered)),
           metric('Couldn\'t deliver', String(day.failedAttempts)),
           metric('Average time', day.avgDeliveryMinutes === null ? 'None yet' : `${day.avgDeliveryMinutes} min`),
@@ -481,7 +609,7 @@ export function stopRider() {
   active = false;
   poller?.stop();
   poller = null;
-  board = { onDuty: false, ready: [], mine: [], riderName: '' };
+  board = { onDuty: false, tripMaxOrders: 3, ready: [], mine: [], riderName: '' };
   seenReady = null;
   lastRendered = '';
   dutyButton = null;

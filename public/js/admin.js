@@ -1,7 +1,7 @@
 // Admin panel (#admin): sales overview, searchable order history, customers,
-// riders and product management.
+// riders, delivery zones and product management.
 import { el, $, formatINR, formatKg, formatDateTime, createPoller, toast, confirmDialog, withBusy, showFieldErrors, paymentSummary } from './lib.js';
-import { getToken, staffApi, renderLogin, setStaffBar, logoutButton, tabBar, statusBadge, setConnectionBanner, receiptButton, downloadFile, STATUS_LABEL } from './staff-common.js';
+import { getToken, staffApi, renderLogin, setStaffBar, logoutButton, tabBar, statusBadge, setConnectionBanner, receiptButton, downloadFile, zoneTag, STATUS_LABEL } from './staff-common.js';
 
 const ROLE = 'admin';
 const MAX_IMAGE_BYTES = 5 * 1024 * 1024;
@@ -16,6 +16,8 @@ let currentTab = 'overview';
 const orderQuery = { q: '', status: '', from: '', to: '', page: 1 };
 const customerQuery = { q: '', consent: '', product: '', minOrders: '', activeDays: '', inactiveDays: '', page: 1 };
 const riderQuery = { from: '', to: '' };
+const zoneQuery = { from: '', to: '' };
+let zoneColors = [];
 let productOptions = [];
 let searchTimer = null;
 let products = [];
@@ -835,6 +837,8 @@ function renderRiderTable(host, list) {
       el('td', { class: 'num' }, String(r.delivered)),
       el('td', { class: 'num' }, String(r.failedAttempts)),
       el('td', { class: 'num nowrap' }, r.avgDeliveryMinutes === null ? 'None' : `${r.avgDeliveryMinutes} min`),
+      el('td', { class: 'num' }, String(r.trips)),
+      el('td', { class: 'num' }, r.ordersPerTrip === null ? 'None' : String(r.ordersPerTrip)),
       el('td', { class: 'num' }, String(r.carrying)),
       el(
         'td',
@@ -855,7 +859,7 @@ function renderRiderTable(host, list) {
       el(
         'table',
         { class: 'data-table data-table--riders' },
-        el('thead', {}, el('tr', {}, ['Rider', 'Now', 'Delivered', 'Couldn\'t deliver', 'Avg. time', 'Out now', ''].map((h) => el('th', { scope: 'col' }, h)))),
+        el('thead', {}, el('tr', {}, ['Rider', 'Now', 'Delivered', 'Couldn\'t deliver', 'Avg. time', 'Trips', 'Orders per trip', 'Out now', ''].map((h) => el('th', { scope: 'col' }, h)))),
         el('tbody', {}, rows),
       ),
     ),
@@ -878,12 +882,276 @@ async function loadRiders() {
 function renderRidersTab() {
   panel().replaceChildren(
     el('h2', { class: 'panel-title' }, 'Riders'),
-    el('p', { class: 'panel-lede' }, 'Each rider has their own login at /#rider. Numbers below count deliveries finished, failed attempts reported and the average time from pickup to the door, for the dates you choose.'),
+    el('p', { class: 'panel-lede' }, 'Each rider has their own login at /#rider. Numbers below count deliveries finished, failed attempts reported, the average time from pickup to the door and the trips taken, for the dates you choose.'),
     riderForm(),
     riderRangeFilters(),
     el('div', { id: 'rider-results', 'aria-live': 'polite' }),
   );
   loadRiders();
+}
+
+// ---------------- Zones ----------------
+/** Colour picker: one radio per palette colour, shown as a swatch. */
+function colorField(prefix, selected) {
+  return el(
+    'fieldset',
+    { class: 'swatches', 'aria-describedby': `${prefix}color-error` },
+    el('legend', {}, 'Colour'),
+    zoneColors.map((color, i) => {
+      const input = el('input', { type: 'radio', name: 'color', value: color, id: `${prefix}color-${i}`, checked: color === selected });
+      const swatch = el('label', { class: 'swatch', for: `${prefix}color-${i}` }, input, el('span', { class: 'visually-hidden' }, `Colour ${i + 1}`));
+      swatch.style.setProperty('--zone', color);
+      return swatch;
+    }),
+    el('p', { class: 'field__error', id: `${prefix}color-error` }),
+  );
+}
+
+function areasField(prefix, areas = []) {
+  return el(
+    'div',
+    { class: 'field' },
+    el('label', { for: `${prefix}areas` }, 'Neighbourhoods'),
+    el('textarea', { id: `${prefix}areas`, name: 'areas', rows: 4, 'aria-describedby': `${prefix}areas-hint ${prefix}areas-error` }, areas.join('\n')),
+    el('p', { class: 'field__hint', id: `${prefix}areas-hint` }, 'One per line. Customers choose from these at checkout, so use the names people know.'),
+    el('p', { class: 'field__error', id: `${prefix}areas-error` }),
+  );
+}
+
+function zoneForm() {
+  const alertBox = el('p', { class: 'form-alert', role: 'alert', hidden: true });
+  const submit = el('button', { type: 'submit', class: 'btn btn--primary' }, 'Add zone');
+  const used = new Set(lastZones.map((z) => z.color));
+  const form = el(
+    'form',
+    { class: 'zone-form', novalidate: true, 'aria-labelledby': 'zone-form-title' },
+    el('h3', { class: 'panel-subtitle', id: 'zone-form-title' }, 'Add a zone'),
+    alertBox,
+    el(
+      'div',
+      { class: 'zone-form__grid' },
+      el(
+        'div',
+        { class: 'zone-form__side' },
+        textField('z-name', 'name', 'Zone name', { maxlength: 40, autocomplete: 'off', required: true, placeholder: 'e.g. Civil Lines' }),
+        colorField('z-', zoneColors.find((c) => !used.has(c)) || zoneColors[0]),
+      ),
+      areasField('z-'),
+    ),
+    submit,
+  );
+  form.addEventListener('submit', async (event) => {
+    event.preventDefault();
+    alertBox.hidden = true;
+    const body = Object.fromEntries(new FormData(form));
+    await withBusy(submit, async () => {
+      try {
+        const zone = await call('/api/admin/zones', { method: 'POST', body });
+        toast(`${zone.name} added. Customers can now choose ${zone.areas.length === 1 ? zone.areas[0] : `its ${zone.areas.length} neighbourhoods`} at checkout.`, 'success', 6000);
+        renderZonesTab();
+      } catch (err) {
+        if (err.status === 401) return;
+        const first = showFieldErrors(form, err.details || {}, 'z-');
+        alertBox.textContent = err.message;
+        alertBox.hidden = false;
+        first?.focus();
+      }
+    });
+  });
+  return form;
+}
+
+/** Orders a rider may carry at once. */
+function tripSetting(current) {
+  const buttons = [1, 2, 3, 4, 5].map((n) =>
+    el('button', {
+      type: 'button',
+      class: 'segmented__btn',
+      'aria-pressed': String(n === current),
+      text: String(n),
+      'aria-label': `${n} ${n === 1 ? 'order' : 'orders'} per trip`,
+      onclick: async (event) => {
+        if (n === current) return;
+        await withBusy(event.currentTarget, async () => {
+          try {
+            const saved = await call('/api/admin/settings', { method: 'PATCH', body: { tripMaxOrders: n } });
+            toast(saved.tripMaxOrders === 1 ? 'Riders now take one order at a time.' : `Riders can now take up to ${saved.tripMaxOrders} orders in one trip.`, 'success', 5000);
+            renderZonesTab();
+          } catch (err) {
+            if (err.status !== 401) toast(err.message, 'error', 5000);
+          }
+        });
+      },
+    }),
+  );
+  return el(
+    'div',
+    { class: 'trip-setting' },
+    el('div', {}, el('h3', { class: 'panel-subtitle', id: 'trip-setting-title' }, 'Orders per trip'), el('p', { class: 'field__hint' }, 'The most orders one rider carries at a time. Fresh meat: 2 or 3 keeps every stop quick.')),
+    el('div', { class: 'segmented', role: 'group', 'aria-labelledby': 'trip-setting-title' }, buttons),
+  );
+}
+
+function editZone(zone) {
+  const name = el('input', { id: 'ze-name', name: 'name', maxlength: 40, value: zone.name, 'aria-describedby': 'ze-name-error' });
+  const body = el(
+    'div',
+    { class: 'zone-edit' },
+    el('div', { class: 'field' }, el('label', { for: 'ze-name' }, 'Zone name'), name, el('p', { class: 'field__error', id: 'ze-name-error' })),
+    colorField('ze-', zone.color),
+    areasField('ze-', zone.areas),
+  );
+  confirmDialog({
+    title: `Edit ${zone.name}`,
+    body,
+    confirmLabel: 'Save zone',
+    onConfirm: async () => {
+      const color = body.querySelector('input[name="color"]:checked')?.value;
+      try {
+        await call(`/api/admin/zones/${zone.id}`, { method: 'PATCH', body: { name: name.value, color, areas: body.querySelector('textarea').value } });
+        toast(`${name.value.trim()} saved.`, 'success');
+        loadZones();
+        return null;
+      } catch (err) {
+        if (err.status === 401) return null;
+        return err.message;
+      }
+    },
+  });
+}
+
+function switchZone(zone) {
+  const update = async (isActive) => {
+    try {
+      await call(`/api/admin/zones/${zone.id}`, { method: 'PATCH', body: { isActive } });
+      toast(isActive ? `${zone.name} is back on: customers can choose its areas again.` : `${zone.name} is off: its areas are no longer offered at checkout.`, 'success', 6000);
+      loadZones();
+      return null;
+    } catch (err) {
+      return err.status === 401 ? null : err.message;
+    }
+  };
+  if (!zone.isActive) {
+    update(true).then((problem) => problem && toast(problem, 'error', 5000));
+    return;
+  }
+  confirmDialog({
+    title: `Stop delivering to ${zone.name}?`,
+    body: `Customers in ${zone.areas.join(', ')} can no longer order. Orders already placed are not affected, and you can switch the zone back on at any time.`,
+    confirmLabel: 'Switch off',
+    danger: true,
+    onConfirm: () => update(false),
+  });
+}
+
+let lastZones = [];
+
+function renderZoneTable(host, zones) {
+  if (!zones.length) {
+    host.replaceChildren(
+      el('p', { class: 'empty-state' }, 'No zones yet, so customers can order from anywhere and riders see one list. Add your first zone above: once a zone exists, customers must choose a listed area to order.'),
+    );
+    return;
+  }
+  const rows = zones.map((z) =>
+    el(
+      'tr',
+      { class: z.isActive ? '' : 'is-off' },
+      el('th', { scope: 'row' }, zoneTag(z), z.isActive ? null : el('p', { class: 'cell-note' }, 'Switched off')),
+      el('td', { class: 'zone-areas' }, z.areas.join(', ')),
+      el('td', { class: 'num' }, String(z.orders)),
+      el('td', { class: 'num' }, String(z.delivered)),
+      el('td', { class: 'num nowrap' }, formatINR(z.revenue)),
+      el('td', { class: 'num nowrap' }, z.avgDeliveryMinutes === null ? 'None' : `${z.avgDeliveryMinutes} min`),
+      el(
+        'td',
+        {},
+        el(
+          'div',
+          { class: 'cell-actions' },
+          el('button', { type: 'button', class: 'btn btn--ghost btn--sm', text: 'Edit', 'aria-label': `Edit ${z.name}`, onclick: () => editZone(z) }),
+          el('button', { type: 'button', class: z.isActive ? 'btn btn--ghost btn--sm' : 'btn btn--outline btn--sm', text: z.isActive ? 'Switch off' : 'Switch on', 'aria-label': `${z.isActive ? 'Switch off' : 'Switch on'} ${z.name}`, onclick: () => switchZone(z) }),
+        ),
+      ),
+    ),
+  );
+  host.replaceChildren(
+    el(
+      'div',
+      { class: 'table-scroll', tabindex: '0', role: 'region', 'aria-label': 'Zones table, scrolls sideways' },
+      el(
+        'table',
+        { class: 'data-table data-table--zones' },
+        el('thead', {}, el('tr', {}, ['Zone', 'Neighbourhoods', 'Orders', 'Delivered', 'Sales', 'Avg. time', ''].map((h) => el('th', { scope: 'col' }, h)))),
+        el('tbody', {}, rows),
+      ),
+    ),
+  );
+}
+
+async function loadZones() {
+  const host = $('#zone-results');
+  if (!host) return null;
+  try {
+    const params = new URLSearchParams({ from: zoneQuery.from, to: zoneQuery.to });
+    const data = await call(`/api/admin/zones?${params}`);
+    if (currentTab !== 'zones') return null;
+    zoneColors = data.colors;
+    lastZones = data.zones;
+    renderZoneTable(host, data.zones);
+    return data;
+  } catch (err) {
+    if (err.status !== 401) host.replaceChildren(el('p', { class: 'notice notice--error' }, err.message));
+    return null;
+  }
+}
+
+function zoneRangeFilters() {
+  const today = istToday();
+  if (!zoneQuery.from) zoneQuery.from = today;
+  if (!zoneQuery.to) zoneQuery.to = today;
+  const from = el('input', { id: 'zf-from', type: 'date', value: zoneQuery.from, max: today });
+  const to = el('input', { id: 'zf-to', type: 'date', value: zoneQuery.to, max: today });
+  const apply = () => {
+    zoneQuery.from = from.value || today;
+    zoneQuery.to = to.value || today;
+    loadZones();
+  };
+  from.addEventListener('change', apply);
+  to.addEventListener('change', apply);
+  const quick = (label, days) =>
+    el('button', {
+      type: 'button',
+      class: 'btn btn--outline btn--sm',
+      text: label,
+      onclick: () => {
+        from.value = istToday(-days);
+        to.value = today;
+        apply();
+      },
+    });
+  return el(
+    'div',
+    { class: 'filters' },
+    el('div', { class: 'field' }, el('label', { for: 'zf-from' }, 'From'), from),
+    el('div', { class: 'field' }, el('label', { for: 'zf-to' }, 'To'), to),
+    el('div', { class: 'filters__quick' }, quick('Today', 0), quick('Last 7 days', 6), quick('Last 30 days', 29)),
+  );
+}
+
+async function renderZonesTab() {
+  panel().replaceChildren(
+    el('h2', { class: 'panel-title' }, 'Zones'),
+    el('p', { class: 'panel-lede' }, 'A zone is a group of neighbourhoods one rider can cover in a single trip. Customers choose their neighbourhood at checkout, and riders take a zone\'s ready orders together.'),
+    el('div', { id: 'zone-settings' }),
+    el('div', { id: 'zone-form-host' }),
+    zoneRangeFilters(),
+    el('div', { id: 'zone-results', 'aria-live': 'polite' }, el('p', { class: 'empty-state' }, 'Loading…')),
+  );
+  const data = await loadZones();
+  if (!data || currentTab !== 'zones') return;
+  $('#zone-settings').replaceChildren(tripSetting(data.tripMaxOrders));
+  $('#zone-form-host').replaceChildren(zoneForm());
 }
 
 // ---------------- Lifecycle ----------------
@@ -904,6 +1172,7 @@ function selectTab(id) {
   } else if (id === 'orders') renderOrdersTab();
   else if (id === 'customers') renderCustomersTab();
   else if (id === 'riders') renderRidersTab();
+  else if (id === 'zones') renderZonesTab();
   else renderProductsTab();
 }
 
@@ -917,7 +1186,7 @@ export async function startAdmin(message = '') {
     if (!active) return;
   }
   setStaffBar(ROLE, [logoutButton(ROLE, () => { stopAdmin(); startAdmin(); })]);
-  tabs = tabBar([{ id: 'overview', label: 'Overview' }, { id: 'orders', label: 'Orders' }, { id: 'customers', label: 'Customers' }, { id: 'riders', label: 'Riders' }, { id: 'products', label: 'Products' }], selectTab);
+  tabs = tabBar([{ id: 'overview', label: 'Overview' }, { id: 'orders', label: 'Orders' }, { id: 'customers', label: 'Customers' }, { id: 'riders', label: 'Riders' }, { id: 'zones', label: 'Zones' }, { id: 'products', label: 'Products' }], selectTab);
   $('#staff-root').replaceChildren(tabs.node, el('section', { id: 'staff-panel', class: 'staff-panel', role: 'tabpanel', tabindex: '-1' }));
   tabs.select(currentTab);
 }

@@ -8,7 +8,7 @@
  *   any staff : POST /api/logout, GET /api/session (riders too)
  *   rider     : POST /api/rider/login (public, rate-limited), /api/rider/* (own deliveries only)
  *   butcher+  : /api/staff/*   (admins may also use these), including order receipts
- *   admin     : POST/PUT/DELETE /api/products, /api/admin/* (including customers, erasure, riders and audience exports)
+ *   admin     : POST/PUT/DELETE /api/products, /api/admin/* (including customers, erasure, riders, zones, settings and audience exports)
  */
 const express = require('express');
 const { rateLimit } = require('express-rate-limit');
@@ -29,7 +29,11 @@ const {
   validateDeliveryCode,
   validateAttempt,
   validateAttemptResolution,
+  validateZoneInput,
+  validateSettings,
+  validateTripPickup,
 } = require('../lib/validation');
+const { TRIP_MAX_RANGE } = require('../services/zones');
 const { productImageUpload } = require('../middleware/upload');
 const { storeUploadedImage } = require('../services/images');
 const { ROLES } = require('../services/sessions');
@@ -80,7 +84,7 @@ async function sendReceipt(res, config, order, copy) {
 }
 
 function createApiRouter({ config, services, auth }) {
-  const { sessions, products, orders, otp, customers, payments, riders, delivery } = services;
+  const { sessions, products, orders, otp, customers, payments, riders, delivery, zones } = services;
   const router = express.Router();
   const staffOnly = auth.requireRole('butcher', 'admin');
   const adminOnly = auth.requireRole('admin');
@@ -122,6 +126,8 @@ function createApiRouter({ config, services, auth }) {
         paymentTimeoutMinutes: config.paymentTimeoutMinutes,
         mapCenter: config.shopLat === null ? null : { lat: config.shopLat, lng: config.shopLng },
         mapProvider: config.googleMapsKey ? 'google' : 'osm',
+        // Neighbourhoods the shop delivers to. Empty: zones are not in use.
+        areas: zones.servedAreas(),
       },
     });
   });
@@ -287,6 +293,14 @@ function createApiRouter({ config, services, auth }) {
     riderOnly,
     handle((req, res) => {
       res.json({ data: delivery.pickup(req.staff.riderId, idParam(req), req.staff) });
+    }),
+  );
+
+  router.post(
+    '/rider/trips',
+    riderOnly,
+    handle((req, res) => {
+      res.json({ data: delivery.pickupTrip(req.staff.riderId, validateTripPickup(req.body), req.staff) });
     }),
   );
 
@@ -477,6 +491,41 @@ function createApiRouter({ config, services, auth }) {
     handle(async (req, res) => {
       const id = idParam(req);
       res.json({ data: await riders.update(id, validateRiderInput(req.body, { partial: true })) });
+    }),
+  );
+
+  // ---------- Admin: delivery zones and orders per trip ----------
+  router.get(
+    '/admin/zones',
+    adminOnly,
+    handle((req, res) => {
+      res.set('Cache-Control', 'no-store');
+      res.json({ data: zones.listWithStats({ from: queryString(req, 'from'), to: queryString(req, 'to') }) });
+    }),
+  );
+
+  router.post(
+    '/admin/zones',
+    adminOnly,
+    handle((req, res) => {
+      res.status(201).json({ data: zones.create(validateZoneInput(req.body, { colors: zones.COLORS })) });
+    }),
+  );
+
+  router.patch(
+    '/admin/zones/:id',
+    adminOnly,
+    handle((req, res) => {
+      res.json({ data: zones.update(idParam(req), validateZoneInput(req.body, { partial: true, colors: zones.COLORS })) });
+    }),
+  );
+
+  router.patch(
+    '/admin/settings',
+    adminOnly,
+    handle((req, res) => {
+      const { tripMaxOrders } = validateSettings(req.body, { tripMax: TRIP_MAX_RANGE });
+      res.json({ data: { tripMaxOrders: zones.setTripMaxOrders(tripMaxOrders) } });
     }),
   );
 

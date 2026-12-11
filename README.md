@@ -1005,6 +1005,27 @@ pin set while zoomed far out is refused (the map zooms in first).
   to move to a paid tile provider; swapping is one URL in `public/js/mappin.js` (plus
   the CSP entry in `src/middleware/security.js`).
 
+### Delivery zones and rider trips
+
+A zone is a named group of neighbourhoods that one rider can cover in a single trip
+(for example "Civil Lines: Civil Lines, Model Town, Rampur Garden"). Set them up in
+**Admin > Zones**: a name, a colour and the neighbourhoods, one per line.
+
+- **Checkout:** once any zone exists, customers must choose their neighbourhood from
+  the list. "My area is not listed" stops the order with "Sorry, we don't deliver to
+  your area yet" and the shop phone. With no zones, checkout works as before.
+  Switching a zone off removes its neighbourhoods from the list.
+- **Butcher board:** each order shows its zone tag, so bags for one zone go together.
+- **Rider panel:** ready orders are grouped by zone, busiest first. One tap takes the
+  zone's longest-waiting orders, up to **Orders per trip** (Admin > Zones, 1 to 5,
+  default 3). A rider can never carry more than that. Stops are listed nearest first
+  from the shop (`SHOP_LAT`/`SHOP_LNG`) using the customers' map pins, with unpinned
+  orders last. "Route for all stops in Google Maps" opens one route through every
+  stop. It is a plain link, so it needs no Google key. Each stop still needs the
+  customer's 4-digit code.
+- **Numbers:** Admin > Zones shows orders, deliveries, sales and average delivery time
+  per zone; Admin > Riders shows trips and orders per trip.
+
 ### Policy pages
 
 Five pages are served by the server itself, so they work without JavaScript and

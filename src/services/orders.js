@@ -42,7 +42,7 @@ function groupByOrderId(rows) {
 /** Orders the shop can see: paid online, or paid on delivery. */
 const VISIBLE = "payment_status NOT IN ('pending', 'expired')";
 
-function createOrderService(db, config, logger, customers, payments) {
+function createOrderService(db, config, logger, customers, payments, zones) {
   const deliveryFeePaise = config.deliveryFeeRupees * 100;
   const codMaxPaise = (config.codMaxRupees || 0) * 100;
   const rupeeText = (paise) => `₹${(paise / 100).toLocaleString('en-IN')}`;
@@ -66,12 +66,13 @@ function createOrderService(db, config, logger, customers, payments) {
       INSERT INTO orders (order_number, tracking_salt, idempotency_key, request_fingerprint, customer_name, phone,
                           address, landmark, pincode, notes, payment_method, status, subtotal_paise,
                           delivery_fee_paise, total_paise, created_at, updated_at, customer_id, phone_verified,
-                          payment_status, board_seq, delivery_code, location_lat, location_lng, location_accuracy_m)
+                          payment_status, board_seq, delivery_code, location_lat, location_lng, location_accuracy_m,
+                          zone_id, area_name)
       VALUES (@orderNumber, @salt, @idempotencyKey, @fingerprint, @customerName, @phone, @address, @landmark,
               @pincode, @notes, @paymentMethod, 'placed', @subtotal, @deliveryFee, @total, @now, @now, @customerId,
               @phoneVerified, @paymentStatus,
               CASE WHEN @paymentStatus = 'not_required' THEN (SELECT COALESCE(MAX(board_seq), 0) + 1 FROM orders) END,
-              @deliveryCode, @lat, @lng, @accuracy)`),
+              @deliveryCode, @lat, @lng, @accuracy, @zoneId, @areaName)`),
     insertItem: db.prepare(`
       INSERT INTO order_items (order_id, product_id, product_name, category, price_per_kg_paise, quantity_half_kg,
                                line_total_paise)
@@ -139,8 +140,10 @@ function createOrderService(db, config, logger, customers, payments) {
     for (const list of historyByOrder.values()) for (const h of list) riderIds.add(h.rider_id);
     riderIds.delete(null);
     const riders = riderIds.size ? new Map(stmt.ridersFor.all(JSON.stringify([...riderIds])).map((r) => [r.id, r])) : new Map();
+    const zoneTags = zones.tags();
     return rows.map((row) => ({
       row,
+      zone: row.zone_id ? zoneTags.get(row.zone_id) || null : null,
       items: itemsByOrder.get(row.id) || [],
       history: historyByOrder.get(row.id) || [],
       openAttempt: attempts.get(row.id) || null,
@@ -172,7 +175,7 @@ function createOrderService(db, config, logger, customers, payments) {
   });
 
   /** Full order for staff screens (includes contact details and audit trail). */
-  function staffDto({ row, items, history, openAttempt, riders }) {
+  function staffDto({ row, zone, items, history, openAttempt, riders }) {
     const rider = row.rider_id ? riders.get(row.rider_id) : null;
     return {
       id: row.id,
@@ -186,6 +189,8 @@ function createOrderService(db, config, logger, customers, payments) {
       address: row.address,
       landmark: row.landmark,
       pincode: row.pincode,
+      areaName: row.area_name,
+      zone: zone || null,
       notes: row.notes,
       paymentMethod: row.payment_method,
       paymentStatus: row.payment_status,
@@ -234,6 +239,7 @@ function createOrderService(db, config, logger, customers, payments) {
       marketingConsent: customers.consentOf(row.customer_id),
       address: row.address,
       landmark: row.landmark,
+      areaName: row.area_name,
       hasLocation: row.location_lat !== null,
       // The customer gives this to the rider at the door; shown while the order is paid and open.
       deliveryCode: paid && !TERMINAL.includes(row.status) ? row.delivery_code : null,
@@ -278,6 +284,15 @@ function createOrderService(db, config, logger, customers, payments) {
         throw conflict('This checkout was already submitted with different details. Please refresh and try again.', 'IDEMPOTENCY_KEY_REUSED');
       }
       return { id: existing.id, replayed: true };
+    }
+
+    // Once the shop has set up zones, every order must be for a neighbourhood it serves.
+    const place = zones.resolveArea(input.area);
+    if (!place && zones.servedAreas().length) {
+      throw badRequest(
+        input.area ? `Sorry, we don't deliver to ${input.area} yet.` : 'Choose your area from the list.',
+        { area: input.area ? 'We don\'t deliver to this area yet.' : 'Choose your area.' },
+      );
     }
 
     const lines = [];
@@ -344,6 +359,8 @@ function createOrderService(db, config, logger, customers, payments) {
       lat: input.location ? input.location.lat : null,
       lng: input.location ? input.location.lng : null,
       accuracy: input.location ? input.location.accuracy : null,
+      zoneId: place ? place.zoneId : null,
+      areaName: place ? place.areaName : '',
     });
     const orderId = Number(info.lastInsertRowid);
     for (const l of lines) {

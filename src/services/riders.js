@@ -51,7 +51,11 @@ function createRiderService(db, logger) {
             AND o.picked_up_at IS NOT NULL) AS avg_ms,
         (SELECT COUNT(*) FROM delivery_attempts a
           WHERE a.rider_id = r.id AND a.created_at >= @from AND a.created_at < @to) AS failed,
-        (SELECT COUNT(*) FROM orders o WHERE o.rider_id = r.id AND o.status = 'out_for_delivery') AS carrying
+        (SELECT COUNT(*) FROM orders o WHERE o.rider_id = r.id AND o.status = 'out_for_delivery') AS carrying,
+        (SELECT COUNT(*) FROM rider_trips t
+          WHERE t.rider_id = r.id AND t.started_at >= @from AND t.started_at < @to) AS trips,
+        (SELECT COUNT(*) FROM orders o JOIN rider_trips t ON t.id = o.trip_id
+          WHERE t.rider_id = r.id AND t.started_at >= @from AND t.started_at < @to) AS trip_orders
       FROM riders r
       ORDER BY r.is_active DESC, r.name COLLATE NOCASE`),
   };
@@ -135,6 +139,8 @@ function createRiderService(db, logger) {
         delivered: r.delivered,
         failedAttempts: r.failed,
         carrying: r.carrying,
+        trips: r.trips,
+        ordersPerTrip: r.trips ? Math.round((r.trip_orders / r.trips) * 10) / 10 : null,
         avgDeliveryMinutes: r.avg_ms === null ? null : Math.round(r.avg_ms / 60000),
       }));
     },

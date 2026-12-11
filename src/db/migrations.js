@@ -347,6 +347,53 @@ const MIGRATIONS = [
       ALTER TABLE customers ADD COLUMN erased_at INTEGER;
     `,
   },
+  {
+    version: 7,
+    name: 'delivery zones and rider trips',
+    // Zones are named groups of neighbourhoods. The customer picks their
+    // neighbourhood at checkout; the order keeps the zone and the name as typed
+    // then. A trip is the set of orders one rider takes out together.
+    sql: `
+      CREATE TABLE zones (
+        id          INTEGER PRIMARY KEY,
+        name        TEXT    NOT NULL COLLATE NOCASE UNIQUE,
+        color       TEXT    NOT NULL,
+        is_active   INTEGER NOT NULL DEFAULT 1 CHECK (is_active IN (0, 1)),
+        created_at  INTEGER NOT NULL,
+        updated_at  INTEGER NOT NULL
+      );
+
+      -- Each neighbourhood belongs to exactly one zone.
+      CREATE TABLE zone_areas (
+        id          INTEGER PRIMARY KEY,
+        zone_id     INTEGER NOT NULL REFERENCES zones (id) ON DELETE CASCADE,
+        name        TEXT    NOT NULL COLLATE NOCASE UNIQUE,
+        created_at  INTEGER NOT NULL
+      );
+      CREATE INDEX idx_zone_areas_zone ON zone_areas (zone_id);
+
+      CREATE TABLE rider_trips (
+        id          INTEGER PRIMARY KEY,
+        rider_id    INTEGER NOT NULL REFERENCES riders (id),
+        zone_id     INTEGER REFERENCES zones (id),
+        started_at  INTEGER NOT NULL
+      );
+      CREATE INDEX idx_trips_rider ON rider_trips (rider_id, started_at);
+
+      -- Shop-wide settings the admin can change (for now: orders per trip).
+      CREATE TABLE shop_settings (
+        key         TEXT    PRIMARY KEY,
+        value       TEXT    NOT NULL,
+        updated_at  INTEGER NOT NULL
+      );
+
+      ALTER TABLE orders ADD COLUMN zone_id INTEGER REFERENCES zones (id);
+      ALTER TABLE orders ADD COLUMN area_name TEXT NOT NULL DEFAULT '';
+      ALTER TABLE orders ADD COLUMN trip_id INTEGER REFERENCES rider_trips (id);
+      CREATE INDEX idx_orders_zone ON orders (zone_id, created_at) WHERE zone_id IS NOT NULL;
+      CREATE INDEX idx_orders_trip ON orders (trip_id) WHERE trip_id IS NOT NULL;
+    `,
+  },
 ];
 
 function runMigrations(db, logger) {

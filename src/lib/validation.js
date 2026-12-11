@@ -12,6 +12,8 @@ const PAYMENT_METHODS = Object.freeze(['online', 'cod', 'upi_on_delivery']);
 const MAX_ITEMS_PER_ORDER = 20;
 const MAX_HALF_KG_UNITS = 40; // 20 kg of any one product per order
 const MAX_PRICE_RUPEES = 100000;
+const AREA_MAX = 60;
+const MAX_AREAS_PER_ZONE = 100;
 
 /** Collapse whitespace and strip control characters from free text. */
 function cleanText(value) {
@@ -112,6 +114,8 @@ function validateOrderInput(body, { paymentMethods = PAYMENT_METHODS } = {}) {
   });
   const landmark = optionalText(errors, 'landmark', body.landmark, { max: 100, label: 'Landmark' });
   const notes = optionalText(errors, 'notes', body.notes, { max: 200, label: 'Note', multiline: true });
+  // Neighbourhood picked from the shop's list; the order service checks it is served.
+  const area = optionalText(errors, 'area', body.area, { max: AREA_MAX, label: 'Area' });
 
   let pincode = '';
   if (body.pincode !== undefined && body.pincode !== null && body.pincode !== '') {
@@ -156,7 +160,7 @@ function validateOrderInput(body, { paymentMethods = PAYMENT_METHODS } = {}) {
   const marketingConsent = body.marketingConsent === true;
   const location = validateLocation(errors, body.location);
 
-  return finish(errors, { customerName, phone, address, landmark, pincode, notes, paymentMethod, items, marketingConsent, location });
+  return finish(errors, { customerName, phone, address, landmark, pincode, area, notes, paymentMethod, items, marketingConsent, location });
 }
 
 /**
@@ -308,6 +312,72 @@ function validateRiderInput(body, { partial = false } = {}) {
   return finish(errors, out);
 }
 
+/**
+ * Admin adds a zone (all fields) or edits one (partial). `areas` arrives as a
+ * list or as text with one neighbourhood per line or comma; duplicates are dropped.
+ */
+function validateZoneInput(body, { partial = false, colors = [] } = {}) {
+  assertObject(body);
+  const errors = {};
+  const out = {};
+  const has = (k) => body[k] !== undefined;
+  if (!partial || has('name')) {
+    out.name = requireText(errors, 'name', body.name, { min: 2, max: 40, label: 'Zone name' });
+    if (out.name && !/\p{L}/u.test(out.name)) errors.name = 'Zone name must contain letters.';
+  }
+  if (!partial || has('color')) {
+    if (!colors.includes(body.color)) errors.color = 'Choose a colour.';
+    else out.color = body.color;
+  }
+  if (!partial || has('areas')) {
+    const raw = Array.isArray(body.areas) ? body.areas : typeof body.areas === 'string' ? body.areas.split(/[\n,]/) : null;
+    if (!raw) {
+      errors.areas = 'List the neighbourhoods in this zone.';
+    } else {
+      const seen = new Map();
+      for (const item of raw) {
+        const name = typeof item === 'string' ? cleanText(item) : null;
+        if (!name) continue;
+        if (name.length < 2 || name.length > AREA_MAX || !/\p{L}/u.test(name)) {
+          errors.areas = `"${String(item).trim().slice(0, AREA_MAX)}" is not a neighbourhood name (2 to ${AREA_MAX} characters, with letters).`;
+          break;
+        }
+        if (!seen.has(name.toLowerCase())) seen.set(name.toLowerCase(), name);
+      }
+      if (!errors.areas && !seen.size) errors.areas = 'Add at least one neighbourhood.';
+      else if (seen.size > MAX_AREAS_PER_ZONE) errors.areas = `A zone can have at most ${MAX_AREAS_PER_ZONE} neighbourhoods.`;
+      out.areas = [...seen.values()];
+    }
+  }
+  if (partial && has('isActive')) {
+    const v = parseBoolean(body.isActive);
+    if (v === null) errors.isActive = 'isActive must be true or false.';
+    else out.isActive = v;
+  }
+  if (partial && !Object.keys(out).length && !Object.keys(errors).length) throw badRequest('Nothing to change.');
+  return finish(errors, out);
+}
+
+/** Shop settings the admin can change. */
+function validateSettings(body, { tripMax }) {
+  assertObject(body);
+  const n = typeof body.tripMaxOrders === 'string' ? Number(body.tripMaxOrders) : body.tripMaxOrders;
+  if (!Number.isInteger(n) || n < tripMax.min || n > tripMax.max) {
+    throw badRequest(`Orders per trip must be between ${tripMax.min} and ${tripMax.max}.`, { tripMaxOrders: 'Choose a number.' });
+  }
+  return { tripMaxOrders: n };
+}
+
+/** Rider takes several ready orders at once: { orderIds: [ids] }. */
+function validateTripPickup(body) {
+  assertObject(body);
+  const ids = Array.isArray(body.orderIds) ? body.orderIds.map(parseId) : [];
+  if (!ids.length || ids.length > 10 || ids.some((id) => !id) || new Set(ids).size !== ids.length) {
+    throw badRequest('Choose the orders to take.');
+  }
+  return ids;
+}
+
 function validateRiderLogin(body) {
   assertObject(body);
   const phone = normalizeIndianMobile(body.phone);
@@ -354,6 +424,9 @@ module.exports = {
   validateProductInput,
   validateStatusChange,
   validateRiderInput,
+  validateZoneInput,
+  validateSettings,
+  validateTripPickup,
   validateRiderLogin,
   validateDeliveryCode,
   validateAttempt,

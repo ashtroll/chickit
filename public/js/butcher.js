@@ -14,6 +14,7 @@ import {
   setConnectionBanner,
   preserveFocus,
   receiptButton,
+  zoneTag,
   STATUS_LABEL,
 } from './staff-common.js';
 
@@ -319,7 +320,14 @@ function orderCard(order) {
     el(
       'header',
       { class: 'order-card__head' },
-      el('div', {}, el('h3', { class: 'order-card__num', id: `o-${order.id}` }, order.orderNumber), el('p', { class: 'order-card__time' }, `${formatDateTime(order.createdAt)} (${timeAgo(order.createdAt)})`)),
+      el(
+        'div',
+        {},
+        el('h3', { class: 'order-card__num', id: `o-${order.id}` }, order.orderNumber),
+        el('p', { class: 'order-card__time' }, `${formatDateTime(order.createdAt)} (${timeAgo(order.createdAt)})`),
+        // Bag orders for the same zone together: riders take a zone's orders in one trip.
+        order.zone ? el('p', { class: 'order-card__zone' }, zoneTag(order.zone)) : null,
+      ),
       statusBadge(order.status),
     ),
     el(
@@ -328,6 +336,7 @@ function orderCard(order) {
       el('p', { class: 'order-card__name' }, order.customerName),
       el('a', { class: 'btn btn--outline btn--sm phone-link', href: phoneHref, 'aria-label': `Call ${order.customerName} on ${order.phone}` }, `Call ${order.phone.replace(/(\d{5})(\d{5})/, '$1 $2')}`),
       el('p', { class: 'pre-line order-card__addr' }, order.address),
+      order.areaName ? el('p', {}, el('strong', {}, 'Area: '), order.areaName) : null,
       order.landmark ? el('p', {}, el('strong', {}, 'Landmark: '), order.landmark) : null,
       order.pincode ? el('p', {}, el('strong', {}, 'PIN: '), order.pincode) : null,
       order.notes ? el('p', { class: 'order-card__note' }, el('strong', {}, 'Note: '), order.notes) : null,

@@ -135,6 +135,14 @@
           <p class="field__hint" id="c-address-hint">House or flat number, building, street and area.</p>
           <p class="field__error" id="c-address-error"></p>
         </div>
+        <div class="field" id="area-field" hidden>
+          <label for="c-area">Your area</label>
+          <select id="c-area" name="area" aria-describedby="c-area-hint c-area-error">
+            <option value="">Choose your area</option>
+          </select>
+          <p class="field__hint" id="c-area-hint">We deliver to the areas in this list.</p>
+          <p class="field__error" id="c-area-error"></p>
+        </div>
         <div class="locate" id="locate">
           <div class="locate__row">
             <button type="button" class="btn btn--outline btn--sm" id="locate-btn" aria-haspopup="dialog" aria-controls="map-dialog">Pin your door on the map</button>
