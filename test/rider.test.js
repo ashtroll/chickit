@@ -354,7 +354,7 @@ test('migration 4 keeps existing sessions, history and orders, and gives every o
     db3.prepare("INSERT INTO order_status_history (order_id, to_status, actor_role, created_at) VALUES (1, 'placed', 'customer', ?)").run(now);
 
     runMigrations(db3, null);
-    assert.deepEqual(db3.prepare('SELECT version FROM schema_migrations ORDER BY version').pluck().all(), [1, 2, 3, 4]);
+    assert.deepEqual(db3.prepare('SELECT version FROM schema_migrations ORDER BY version').pluck().all(), [1, 2, 3, 4, 5, 6]);
     assert.equal(db3.prepare('SELECT role FROM staff_sessions').pluck().get(), 'butcher');
     assert.equal(db3.prepare('SELECT COUNT(*) FROM order_status_history').pluck().get(), 1);
     assert.match(db3.prepare('SELECT delivery_code FROM orders').pluck().get(), /^\d{4}$/);

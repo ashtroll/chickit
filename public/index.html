@@ -71,6 +71,15 @@
         <p class="site-footer__brand">Chickit</p>
         <p>Fresh chicken from your local butcher. Pay securely online by UPI, card or netbanking.</p>
         <p id="footer-phone"></p>
+        <nav class="site-footer__links" aria-label="Shop policies">
+          <ul>
+            <li><a href="/refunds">Refunds and cancellations</a></li>
+            <li><a href="/delivery">Delivery</a></li>
+            <li><a href="/privacy">Privacy notice</a></li>
+            <li><a href="/terms">Terms of sale</a></li>
+            <li><a href="/contact">Contact and grievances</a></li>
+          </ul>
+        </nav>
       </div>
     </footer>
 
@@ -170,6 +179,7 @@
           <input type="checkbox" name="marketingConsent" id="c-marketing">
           <span>Send me offers and new arrivals by SMS or WhatsApp. <small>Optional. You can stop anytime from your order page.</small></span>
         </label>
+        <p class="checkout__legal">By placing an order you agree to our <a href="/terms" target="_blank" rel="noopener">terms of sale</a> and <a href="/refunds" target="_blank" rel="noopener">refund policy</a>. Our <a href="/privacy" target="_blank" rel="noopener">privacy notice</a> explains how we use your details.</p>
         <div class="otp" id="otp-box" hidden>
           <label for="c-otp" id="otp-label">Enter the 6-digit code we sent by SMS</label>
           <input id="c-otp" name="otp" type="text" inputmode="numeric" autocomplete="one-time-code" maxlength="6" aria-describedby="c-otp-hint c-otp-error">
@@ -204,6 +214,17 @@
       </div>
     </header>
     <main class="wrap track" id="track-root" tabindex="-1" aria-live="polite"></main>
+    <footer class="wrap track-footer">
+      <nav aria-label="Shop policies">
+        <ul>
+          <li><a href="/refunds">Refunds and cancellations</a></li>
+          <li><a href="/delivery">Delivery</a></li>
+          <li><a href="/privacy">Privacy notice</a></li>
+          <li><a href="/terms">Terms of sale</a></li>
+          <li><a href="/contact">Contact and grievances</a></li>
+        </ul>
+      </nav>
+    </footer>
   </div>
 
   <!-- ============ Staff (butcher + admin) ============ -->

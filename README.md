@@ -863,6 +863,21 @@ In development, `SMS_PROVIDER=console` sends nothing: the code is shown on the c
 screen and in the server log. The server refuses to start in production with that
 setting while `OTP_REQUIRED=true`.
 
+### Policy pages
+
+Five pages are served by the server itself, so they work without JavaScript and
+Razorpay's website review can read them: `/refunds`, `/delivery`, `/privacy`, `/terms`
+and `/contact`. They are linked from the storefront footer, the checkout ("By placing an
+order you agree...") and the tracking page.
+
+The shop's details come from `.env` (`SHOP_LEGAL_NAME`, `SHOP_ADDRESS`, `SHOP_PHONE`,
+`SHOP_EMAIL`, `SHOP_FSSAI`, `GRIEVANCE_OFFICER`, `DELIVERY_AREA`, `SHOP_HOURS`,
+`POLICIES_UPDATED`); a row is left out while its value is empty. The wording lives in
+`src/policies/pages.js` and describes how the app actually behaves (automatic full
+refunds, the delivery code, opt-in offers, the map pin being deleted when an order
+closes), so change it there if you change those rules. Restart the server after editing
+`.env` or the wording. The text is a careful starting point, not legal advice.
+
 ### Customer records and targeted ads
 
 Every order is linked to a **customer** (one per phone number). The admin panel's
@@ -883,6 +898,16 @@ and withdrawn. The app is built for this:
 - Every grant and withdrawal is kept in `consent_events` (when, and from where) as proof.
 - **Every export includes only customers who opted in**, whatever filters are chosen.
   This is enforced on the server.
+
+**Erasing a customer's details.** If a customer asks for their personal data to be
+deleted (their right under the DPDP Act, promised in the privacy notice), use **Erase
+details** on their row in the Customers tab. It removes their name, phone number,
+addresses, landmarks, PIN codes, notes and map pins from the customer record and every
+one of their orders, deletes their SMS-code records and stops offers. What each order
+contained and what was paid or refunded stays, because tax law requires sales records;
+receipts then show "Erased customer". It is refused while they have an open order, and
+cannot be undone. Backups keep the old details until they rotate out (about 30 days).
+Razorpay keeps its own copy of payment details under its own policy.
 
 Exports (Customers tab, using the current filters):
 
@@ -929,13 +954,14 @@ seed for a Meta lookalike audience.
 - [x] Container image (non-root, health check, data in a volume) and optional continuous off-site replication (Litestream)
 - [x] Optional phone verification by SMS code (off by default; hashed codes, attempt/resend/hourly/daily limits)
 - [x] Customer records with opt-in marketing consent, withdrawal on the order page, consent audit log, consent-only exports
+- [x] Right to erasure: admin erases a customer's personal data on request, keeping sales records; refused while an order is open
 - [ ] **Before launch:** finish Razorpay KYC, set live keys and the webhook, and place and refund one real ₹1 order
 - [ ] **If you switch on SMS verification:** complete DLT registration, set `SMS_PROVIDER=msg91` with your auth key and template, and test with your own phone
-- [ ] **Before launch:** mention customer records and offers (and how to stop them) in your privacy notice
+- [x] Policy pages (`/refunds`, `/delivery`, `/privacy`, `/terms`, `/contact`), server-rendered, linked from the footer, checkout and tracking page; map pin deleted when an order closes
+- [ ] **Before launch:** fill in `SHOP_LEGAL_NAME`, `SHOP_EMAIL` and `GRIEVANCE_OFFICER` (the server warns in production while policy details are missing) and read every policy page once
 - [ ] **Before launch:** set strong unique passwords and secret, set `SHOP_PHONE`, `SHOP_ADDRESS` and `SHOP_FSSAI`, replace placeholder photos, set real prices
 - [ ] **Before launch:** turn on off-site backups (Litestream or a nightly copy) and do one test restore
 - [ ] **Before launch:** buy a domain, serve only over HTTPS, add an uptime monitor on `/health`
-- [ ] **Before launch:** publish a privacy notice (India's DPDP Act 2023 applies to the name, phone and address you collect) and decide how long to keep orders
 
 ---
 

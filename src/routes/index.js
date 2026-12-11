@@ -8,7 +8,7 @@
  *   any staff : POST /api/logout, GET /api/session (riders too)
  *   rider     : POST /api/rider/login (public, rate-limited), /api/rider/* (own deliveries only)
  *   butcher+  : /api/staff/*   (admins may also use these), including order receipts
- *   admin     : POST/PUT/DELETE /api/products, /api/admin/* (including customers, riders and audience exports)
+ *   admin     : POST/PUT/DELETE /api/products, /api/admin/* (including customers, erasure, riders and audience exports)
  */
 const express = require('express');
 const { rateLimit } = require('express-rate-limit');
@@ -509,6 +509,15 @@ function createApiRouter({ config, services, auth }) {
     adminOnly,
     handle((req, res) => {
       res.json({ data: customers.withdrawConsent(idParam(req)) });
+    }),
+  );
+
+  // Right to erasure: removes the customer's personal data, keeps the sales records.
+  router.post(
+    '/admin/customers/:id/erase',
+    adminOnly,
+    handle((req, res) => {
+      res.json({ data: customers.erase(idParam(req)) });
     }),
   );
 

@@ -76,7 +76,7 @@ function createPaymentService(db, config, logger, { fetchImpl = fetch } = {}) {
       SELECT id FROM orders WHERE payment_status = 'pending' AND status = 'placed' AND created_at < ?`),
     expire: db.prepare(`
       UPDATE orders SET status = 'cancelled', status_reason = @reason, payment_status = 'expired',
-             closed_at = @now, updated_at = @now
+             closed_at = @now, updated_at = @now, location_lat = NULL, location_lng = NULL, location_accuracy_m = NULL
        WHERE id = @id AND payment_status = 'pending' AND status = 'placed'`),
     history: db.prepare(`
       INSERT INTO order_status_history (order_id, from_status, to_status, reason, actor_role, session_id, created_at)

@@ -390,10 +390,19 @@ p { margin: 0; }
 }
 .site-footer p:not(.site-footer__brand) { color: #C3CEC8; max-width: 48ch; }
 .site-footer a { color: var(--paper); font-weight: 700; }
+/* Policy links: a plain list, set apart by a hairline like the tile grout */
+.site-footer__links { margin-top: 1.25rem; padding-top: 1.25rem; border-top: 1px solid #2F3D36; }
+.site-footer__links ul, .track-footer ul { list-style: none; margin: 0; padding: 0; display: flex; flex-wrap: wrap; gap: 0.35rem 1.4rem; }
+.site-footer__links a { display: inline-block; padding: 0.3rem 0; font-weight: 600; font-size: 0.92rem; color: #C3CEC8; text-decoration: none; }
+.site-footer__links a:hover { color: var(--paper); text-decoration: underline; text-underline-offset: 4px; }
 @media (min-width: 900px) {
   .site-footer__inner { grid-template-columns: 1.4fr 1fr; align-items: end; column-gap: 3rem; }
   .site-footer__brand { grid-row: span 2; margin-bottom: 0; }
+  .site-footer__links { grid-column: 1 / -1; }
 }
+.track-footer { max-width: 760px; padding-top: 1.5rem; padding-bottom: 3rem; border-top: 1px solid var(--rule); }
+.track-footer a { display: inline-block; padding: 0.3rem 0; font-size: 0.9rem; font-weight: 600; color: var(--ink-soft); text-underline-offset: 4px; }
+.track-footer a:hover { color: var(--ink); }
 
 /* ---------- Cart drawer ---------- */
 .drawer-backdrop { position: fixed; inset: 0; z-index: 40; background: rgba(20, 32, 26, 0.5); animation: fade-in 0.2s var(--ease); }
@@ -539,6 +548,8 @@ p { margin: 0; }
 .consent { display: flex; gap: 0.75rem; align-items: flex-start; margin-top: 0.25rem; cursor: pointer; font-size: 0.95rem; }
 .consent input { width: 20px; height: 20px; margin: 0.15rem 0 0; accent-color: var(--accent); flex: none; }
 .consent small { display: block; color: var(--ink-soft); font-size: 0.84rem; }
+.checkout__legal { font-size: 0.86rem; color: var(--ink-soft); line-height: 1.5; }
+.checkout__legal a { color: var(--ink); font-weight: 600; text-underline-offset: 3px; }
 .otp { margin-top: 0.5rem; padding: 1rem; border: 1.5px solid var(--ink); border-radius: var(--radius); background: var(--paper-bright); }
 .otp label { display: block; font-weight: 700; margin-bottom: 0.4rem; }
 .otp input { font-size: 1.5rem; letter-spacing: 0.4em; text-align: center; max-width: 12rem; font-variant-numeric: tabular-nums; }

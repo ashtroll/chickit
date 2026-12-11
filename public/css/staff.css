@@ -241,3 +241,7 @@
 }
 .data-table--riders { min-width: 760px; }
 .cell-actions { display: flex; gap: 0.4rem; flex-wrap: wrap; }
+
+/* Erase-customer confirmation: what goes, what stays */
+.erase-summary { display: grid; gap: 0.75rem; }
+.erase-summary ul { margin: 0; padding-left: 1.1rem; display: grid; gap: 0.5rem; }
