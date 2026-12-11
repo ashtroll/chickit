@@ -119,6 +119,8 @@ test('security headers are set', async () => {
   assert.match(res.headers.get('content-security-policy'), /script-src 'self'/);
   assert.equal(res.headers.get('x-content-type-options'), 'nosniff');
   assert.equal(res.headers.get('x-powered-by'), null);
+  // Razorpay's bank/OTP pop-up must be able to report back to the checkout.
+  assert.equal(res.headers.get('cross-origin-opener-policy'), 'same-origin-allow-popups');
   const health = await t.request('GET', '/health');
   assert.deepEqual(health.body, { status: 'ok' });
 });

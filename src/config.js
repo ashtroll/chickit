@@ -54,6 +54,10 @@ function loadConfig(env = process.env) {
     shopHours: (env.SHOP_HOURS || '').trim(),
     deliveryArea: (env.DELIVERY_AREA || '').trim(),
     policiesUpdated: (env.POLICIES_UPDATED || '').trim(),
+    // Where the checkout map opens when the customer's phone can't find them:
+    // the shop, or the middle of the delivery area. Empty: the map of India.
+    shopLat: env.SHOP_LAT ? Number(env.SHOP_LAT) : null,
+    shopLng: env.SHOP_LNG ? Number(env.SHOP_LNG) : null,
     // Phone verification by one-time code (SMS) before an order is accepted.
     // Off by default: online prepayment already proves the customer is real.
     otpRequired: env.OTP_REQUIRED === 'true',
@@ -114,6 +118,10 @@ function loadConfig(env = process.env) {
   if (config.shopHours.length > 120) problems.push('SHOP_HOURS must be at most 120 characters');
   if (config.deliveryArea.length > 300) problems.push('DELIVERY_AREA must be at most 300 characters');
   if (config.policiesUpdated && !/^\d{4}-\d{2}-\d{2}$/.test(config.policiesUpdated)) problems.push('POLICIES_UPDATED must be a date like 2026-12-11');
+  if ((config.shopLat === null) !== (config.shopLng === null)) problems.push('Set both SHOP_LAT and SHOP_LNG, or neither');
+  if (config.shopLat !== null && !(config.shopLat >= 6 && config.shopLat <= 37.5 && config.shopLng >= 68 && config.shopLng <= 97.5)) {
+    problems.push('SHOP_LAT and SHOP_LNG must be a place in India, e.g. SHOP_LAT=28.3670 SHOP_LNG=79.4304');
+  }
   const methods = ['online', 'cod', 'upi_on_delivery'];
   if (!config.paymentMethods.length || config.paymentMethods.some((m) => !methods.includes(m))) {
     problems.push('PAYMENT_METHODS must list one or more of: online, cod, upi_on_delivery');

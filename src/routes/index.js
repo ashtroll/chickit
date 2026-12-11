@@ -117,6 +117,7 @@ function createApiRouter({ config, services, auth }) {
         paymentMethods: config.paymentMethods,
         paymentGateway: config.paymentGateway,
         paymentTimeoutMinutes: config.paymentTimeoutMinutes,
+        mapCenter: config.shopLat === null ? null : { lat: config.shopLat, lng: config.shopLng },
       },
     });
   });
