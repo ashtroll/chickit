@@ -509,27 +509,93 @@ Certbot installs a timer that renews automatically; test it with
 sudo -iu chickit bash -c 'cd ~/app && npm run backup && git pull && npm ci --omit=dev && pm2 reload chickit'
 ```
 
-**10. Automatic nightly backups** (02:30 IST if the server clock is IST; run
-`timedatectl` to check). Keeps 14 copies:
+**10. Off-server backups to Amazon S3**
+
+A backup on the same disk is lost with the server. This step sends every database change
+to a private S3 bucket within about 10 seconds (Litestream), and copies product photos
+there every night. Cost: well under ₹50 a month for a shop this size.
+
+*a. Create the bucket* (AWS console > S3 > Create bucket): region **Asia Pacific
+(Mumbai) ap-south-1**, a unique name such as `chickit-backups-<something>`, leave
+**Block all public access** on and default encryption on.
+
+*b. Let the server use it, without sharing your account password:*
+
+- **EC2:** create an IAM role for EC2 with the policy in `deploy/s3-backup-policy.json`
+  (replace `YOUR-BUCKET` with your bucket name) and attach it to the instance (EC2 >
+  Instance > Actions > Security > Modify IAM role). Leave the access keys in `.env` empty.
+  In the AWS Academy Learner Lab, attach the ready-made **LabInstanceProfile** instead:
+  the lab does not let you create roles.
+- **Lightsail:** create an IAM user with only that policy, create an access key for it,
+  and put the key in `.env`.
+
+*c. Fill in `.env`* (`nano /home/chickit/app/.env`):
+
+```
+LITESTREAM_BUCKET=chickit-backups-<something>
+LITESTREAM_REGION=ap-south-1
+LITESTREAM_ENDPOINT=
+LITESTREAM_ACCESS_KEY_ID=          # Lightsail only
+LITESTREAM_SECRET_ACCESS_KEY=      # Lightsail only
+```
+
+*d. Install Litestream and start it* (use `arm64` instead of `amd64` on Graviton `t4g`
+instances; `uname -m` prints `aarch64` there):
 
 ```bash
-sudo -iu chickit crontab -e
+curl -fsSLO https://github.com/benbjohnson/litestream/releases/download/v0.3.13/litestream-v0.3.13-linux-amd64.deb && sudo dpkg -i litestream-v0.3.13-linux-amd64.deb
 ```
 
-Add this line:
-
-```
-30 2 * * * cd /home/chickit/app && /usr/bin/node --env-file=.env scripts/backup.js /var/lib/chickit-backups >> /home/chickit/backup.log 2>&1
+```bash
+sudo cp /home/chickit/app/deploy/chickit-litestream.service /etc/systemd/system/ && sudo systemctl daemon-reload && sudo systemctl enable --now chickit-litestream
 ```
 
-Then create the folder:
+Check it with `sudo systemctl status chickit-litestream` and
+`sudo journalctl -u chickit-litestream -n 30` (you should see "initialized db" and no
+"access denied").
+
+*e. Nightly photo copy and on-server backup* (02:30 IST if the server clock is IST;
+`timedatectl` shows it). Install the AWS command line tool and create the local backup
+folder:
+
+```bash
+sudo snap install aws-cli --classic
+```
 
 ```bash
 sudo mkdir -p /var/lib/chickit-backups && sudo chown chickit:chickit /var/lib/chickit-backups && sudo chmod 750 /var/lib/chickit-backups
 ```
 
-Copy backups off the server regularly (e.g. `rsync` to another machine or an encrypted
-cloud bucket). A backup on the same disk does not protect against losing the server.
+Then `sudo -iu chickit crontab -e` and add:
+
+```
+30 2 * * * /home/chickit/app/deploy/backup-offsite.sh >> /home/chickit/backup.log 2>&1
+```
+
+Run it once by hand to check: `sudo -iu chickit /home/chickit/app/deploy/backup-offsite.sh`.
+
+*f. Prove a restore works* (do this before launch, then monthly):
+
+```bash
+sudo -iu chickit bash -c 'cd ~/app && npm run verify-offsite'
+```
+
+It restores the latest copy from S3 into a temporary file, checks it, and compares it
+with the live database. Your live data is not touched.
+
+**Rebuilding on a new server from S3:** follow steps 1 to 4 and 10 a-d, but before
+`npm run init-db` and before starting the app, restore the database and the photos:
+
+```bash
+sudo -u chickit litestream restore -config /home/chickit/app/deploy/litestream-vps.yml -if-replica-exists /var/lib/chickit/chickit.db
+```
+
+```bash
+sudo -iu chickit bash -c 'aws s3 sync s3://YOUR-BUCKET/chickit-uploads /var/lib/chickit/uploads'
+```
+
+Then continue with `npm run init-db` (it should print `"integrity":"ok"`) and step 5.
+Keep the same `SESSION_SECRET`, or customers' old tracking links stop working.
 
 ---
 
@@ -728,8 +794,9 @@ instance**, for example several shops at high volume. Everything is stored as in
 A persistent disk protects you against restarts, not against a dead server, a deleted
 volume or a bad mistake. Keep a copy **off the server**:
 
-1. **Continuous (recommended): Litestream.** Fill in the `LITESTREAM_*` values in `.env`
-   (Cloudflare R2 is free up to 10 GB; Backblaze B2 is similar), then run
+1. **Continuous (recommended): Litestream to an S3 bucket.** On an AWS server without
+   Docker, follow section 7, step 10. With Docker, fill in the `LITESTREAM_*` values in
+   `.env` (AWS S3, or any S3-compatible storage) and run
    `docker compose --profile backup up -d`. Every change is streamed to the bucket within
    seconds, and you can restore to any point in the last 30 days (see
    `deploy/litestream.yml`).
@@ -738,8 +805,9 @@ volume or a bad mistake. Keep a copy **off the server**:
    `docker compose exec app node scripts/backup.js /data/backups`. Copy the result off the
    server (for example with `rclone`).
 
-Product photos are not streamed by Litestream; the nightly backup covers them, and the
-admin can re-upload them anyway. **Do a test restore once before launch.**
+Product photos are not streamed by Litestream; on a VPS `deploy/backup-offsite.sh`
+copies them to the same bucket nightly, and the admin can re-upload them anyway.
+`npm run verify-offsite` restores the latest copy into a temporary file and checks it. **Do a test restore once before launch.**
 
 ### Deploy with Docker Compose on a VPS
 
@@ -975,7 +1043,8 @@ seed for a Meta lookalike audience.
 - [x] Policy pages (`/refunds`, `/delivery`, `/privacy`, `/terms`, `/contact`), server-rendered, linked from the footer, checkout and tracking page; map pin deleted when an order closes
 - [ ] **Before launch:** fill in `SHOP_LEGAL_NAME`, `SHOP_EMAIL` and `GRIEVANCE_OFFICER` (the server warns in production while policy details are missing) and read every policy page once
 - [ ] **Before launch:** set strong unique passwords and secret, set `SHOP_PHONE`, `SHOP_ADDRESS` and `SHOP_FSSAI`, replace placeholder photos, set real prices
-- [ ] **Before launch:** turn on off-site backups (Litestream or a nightly copy) and do one test restore
+- [x] Off-server backups for the VPS: Litestream streams the database to S3, nightly photo copy, `npm run verify-offsite` restore check
+- [ ] **Before launch:** create the S3 bucket, finish section 7 step 10, and run `npm run verify-offsite` once
 - [ ] **Before launch:** buy a domain, serve only over HTTPS, add an uptime monitor on `/health`
 
 ---

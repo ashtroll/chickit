@@ -1,0 +1,26 @@
+# Litestream on an Ubuntu VPS (PM2 setup, README section 7): continuous copy of
+# the SQLite database to a private S3 bucket. Run by deploy/chickit-litestream.service,
+# which reads the LITESTREAM_* values from /home/chickit/app/.env.
+#
+# AWS S3: LITESTREAM_REGION=ap-south-1 (Mumbai) and LITESTREAM_ENDPOINT empty.
+# Leave the access keys empty on EC2 with an instance role: the role is used.
+#
+# Restore onto a new server BEFORE the app starts for the first time:
+#   sudo -u chickit litestream restore -config /home/chickit/app/deploy/litestream-vps.yml \
+#     -if-replica-exists /var/lib/chickit/chickit.db
+dbs:
+  - path: /var/lib/chickit/chickit.db
+    replicas:
+      - type: s3
+        bucket: ${LITESTREAM_BUCKET}
+        path: chickit
+        endpoint: ${LITESTREAM_ENDPOINT}
+        region: ${LITESTREAM_REGION}
+        access-key-id: ${LITESTREAM_ACCESS_KEY_ID}
+        secret-access-key: ${LITESTREAM_SECRET_ACCESS_KEY}
+        # Upload changes every 10 s (not every second): at most 10 s of orders
+        # at risk, and far fewer paid S3 requests during busy hours.
+        sync-interval: 10s
+        # Keep 30 days of history: restore to any moment in that window.
+        retention: 720h
+        snapshot-interval: 24h

@@ -27,8 +27,8 @@ services:
       driver: json-file
       options: { max-size: "10m", max-file: "5" }
 
-  # Streams every database change to S3-compatible object storage (Cloudflare R2,
-  # Backblaze B2, AWS S3) within seconds, so losing the whole server loses at most
+  # Streams every database change to S3-compatible object storage (AWS S3 or
+  # another S3-compatible store) within seconds, so losing the whole server loses at most
   # a few seconds of orders. Needs the LITESTREAM_* values in .env.
   litestream:
     image: litestream/litestream:0.3.13
