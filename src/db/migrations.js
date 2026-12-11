@@ -328,6 +328,25 @@ const MIGRATIONS = [
       CREATE UNIQUE INDEX idx_attempts_one_open ON delivery_attempts (order_id) WHERE resolved_at IS NULL;
     `,
   },
+  {
+    version: 5,
+    name: 'drop_map_pins_of_closed_orders',
+    // The privacy notice says a map pin is deleted once the order is delivered
+    // or cancelled; status changes now do that, and this clears older orders.
+    sql: `
+      UPDATE orders SET location_lat = NULL, location_lng = NULL, location_accuracy_m = NULL
+       WHERE closed_at IS NOT NULL AND location_lat IS NOT NULL;
+    `,
+  },
+  {
+    version: 6,
+    name: 'customer erasure',
+    // Set when the shop erases a customer's personal data on request (DPDP Act):
+    // the record stays so order totals still add up, without name or phone.
+    sql: `
+      ALTER TABLE customers ADD COLUMN erased_at INTEGER;
+    `,
+  },
 ];
 
 function runMigrations(db, logger) {

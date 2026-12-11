@@ -7,6 +7,7 @@
 const { loadConfig } = require('./config');
 const { createApp } = require('./app');
 const { createLogger } = require('./lib/logger');
+const { missingPolicyDetails } = require('./policies');
 
 async function main() {
   let config;
@@ -21,6 +22,10 @@ async function main() {
 
   if (config.isProduction && config.trustProxy === 0) {
     logger.warn('TRUST_PROXY is 0: behind Render or Nginx set TRUST_PROXY=1, or every visitor shares one rate-limit bucket');
+  }
+  const missing = missingPolicyDetails(config);
+  if (config.isProduction && missing.length) {
+    logger.warn('policy pages are missing shop details: set these in .env before taking real orders', { missing });
   }
   const server = app.listen(config.port, () => {
     logger.info('Chickit listening', { port: server.address().port, env: config.nodeEnv, dataDir: config.dataDir });

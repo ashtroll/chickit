@@ -45,6 +45,15 @@ function loadConfig(env = process.env) {
     shopAddress: (env.SHOP_ADDRESS || '').trim(),
     shopFssai: (env.SHOP_FSSAI || '').trim(),
     shopGstin: (env.SHOP_GSTIN || '').trim().toUpperCase(),
+    // Shown on the policy pages (/privacy, /terms, /refunds, /delivery, /contact).
+    // India's Consumer Protection (E-Commerce) Rules ask for the seller's legal
+    // name, address, contact details and a named grievance officer.
+    shopLegalName: (env.SHOP_LEGAL_NAME || '').trim(),
+    shopEmail: (env.SHOP_EMAIL || '').trim().toLowerCase(),
+    grievanceOfficer: (env.GRIEVANCE_OFFICER || '').trim(),
+    shopHours: (env.SHOP_HOURS || '').trim(),
+    deliveryArea: (env.DELIVERY_AREA || '').trim(),
+    policiesUpdated: (env.POLICIES_UPDATED || '').trim(),
     // Phone verification by one-time code (SMS) before an order is accepted.
     // Off by default: online prepayment already proves the customer is real.
     otpRequired: env.OTP_REQUIRED === 'true',
@@ -99,6 +108,12 @@ function loadConfig(env = process.env) {
   if (config.shopGstin && !/^\d{2}[A-Z]{5}\d{4}[A-Z][1-9A-Z]Z[0-9A-Z]$/.test(config.shopGstin)) {
     problems.push('SHOP_GSTIN must be a valid 15-character GSTIN');
   }
+  if (config.shopLegalName.length > 120) problems.push('SHOP_LEGAL_NAME must be at most 120 characters');
+  if (config.shopEmail && !/^[^\s@]{1,64}@[^\s@]+\.[^\s@]{2,}$/.test(config.shopEmail)) problems.push('SHOP_EMAIL must be an email address');
+  if (config.grievanceOfficer.length > 80) problems.push('GRIEVANCE_OFFICER must be at most 80 characters');
+  if (config.shopHours.length > 120) problems.push('SHOP_HOURS must be at most 120 characters');
+  if (config.deliveryArea.length > 300) problems.push('DELIVERY_AREA must be at most 300 characters');
+  if (config.policiesUpdated && !/^\d{4}-\d{2}-\d{2}$/.test(config.policiesUpdated)) problems.push('POLICIES_UPDATED must be a date like 2026-12-11');
   const methods = ['online', 'cod', 'upi_on_delivery'];
   if (!config.paymentMethods.length || config.paymentMethods.some((m) => !methods.includes(m))) {
     problems.push('PAYMENT_METHODS must list one or more of: online, cod, upi_on_delivery');

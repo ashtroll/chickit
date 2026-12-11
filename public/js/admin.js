@@ -170,7 +170,7 @@ function renderOrderTable(host, data) {
       el('th', { scope: 'row' }, o.orderNumber),
       el('td', { class: 'nowrap' }, formatDateTime(o.createdAt)),
       el('td', {}, o.customerName),
-      el('td', { class: 'nowrap' }, el('a', { href: `tel:+91${o.phone}` }, o.phone)),
+      el('td', { class: 'nowrap' }, o.phone ? el('a', { href: `tel:+91${o.phone}` }, o.phone) : el('span', { class: 'cell-note' }, 'Erased')),
       el('td', { class: 'addr' }, o.address, o.landmark ? ` (near ${o.landmark})` : ''),
       el('td', {}, el('ul', { class: 'cell-list' }, o.items.map((i) => el('li', {}, `${i.name}: ${formatKg(i.quantityKg)}`)))),
       el('td', { class: 'num nowrap' }, formatINR(o.total)),
@@ -545,6 +545,39 @@ async function withdrawConsent(customer) {
   }
 }
 
+/** Right to erasure (DPDP Act): the customer asked for their details to be deleted. */
+async function eraseCustomer(customer) {
+  const ok = await confirmDialog({
+    title: `Erase ${customer.name}'s details?`,
+    body: el(
+      'div',
+      { class: 'erase-summary' },
+      el('p', {}, 'Use this only when the customer asks for their personal data to be deleted. It cannot be undone.'),
+      el(
+        'ul',
+        {},
+        el('li', {}, 'Removed: name, phone number, addresses, landmarks, PIN codes, notes and map pins, from the customer record and all their orders. Offers are stopped.'),
+        el('li', {}, 'Kept: what each order contained and what was paid or refunded. Tax law requires these sales records.'),
+      ),
+      el('p', {}, 'Backups still hold the old details until they are replaced, within about 30 days.'),
+    ),
+    confirmLabel: 'Erase details',
+    danger: true,
+    onConfirm: async () => {
+      try {
+        await call(`/api/admin/customers/${customer.id}/erase`, { method: 'POST' });
+        return null;
+      } catch (err) {
+        return err.message;
+      }
+    },
+  });
+  if (ok) {
+    toast('Customer details erased.', 'success');
+    loadCustomers();
+  }
+}
+
 function renderCustomerTable(host, data) {
   const summary = el(
     'p',
@@ -581,6 +614,7 @@ function renderCustomerTable(host, data) {
             ]
           : el('span', { class: 'badge' }, 'No'),
       ),
+      el('td', {}, el('button', { type: 'button', class: 'link-btn', text: 'Erase details', 'aria-label': `Erase ${c.name}'s details`, onclick: () => eraseCustomer(c) })),
     ),
   );
   const pager = el(
@@ -616,7 +650,7 @@ function renderCustomerTable(host, data) {
       el(
         'table',
         { class: 'data-table' },
-        el('thead', {}, el('tr', {}, ['Customer', 'Phone', 'Orders', 'Spent', 'Last order', 'Bought', 'Offers'].map((h) => el('th', { scope: 'col' }, h)))),
+        el('thead', {}, el('tr', {}, ['Customer', 'Phone', 'Orders', 'Spent', 'Last order', 'Bought', 'Offers', 'Data'].map((h) => el('th', { scope: 'col' }, h)))),
         el('tbody', {}, rows),
       ),
     ),

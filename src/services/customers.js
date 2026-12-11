@@ -14,7 +14,7 @@
  *  - Exports for marketing include ONLY customers who currently consent,
  *    whatever filters are used. This is enforced here, not in the browser.
  */
-const { badRequest, notFound } = require('../lib/errors');
+const { badRequest, notFound, conflict } = require('../lib/errors');
 const { IST_OFFSET_MS, DAY_MS } = require('../lib/time');
 
 // Rejected/cancelled orders, and online orders not yet paid, are not purchases.
@@ -52,6 +52,19 @@ function createCustomerService(db, logger) {
        WHERE id = @id AND marketing_consent != @granted`),
     insertEvent: db.prepare('INSERT INTO consent_events (customer_id, granted, source, created_at) VALUES (?, ?, ?, ?)'),
     byId: db.prepare('SELECT * FROM customers WHERE id = ?'),
+    openOrders: db.prepare('SELECT COUNT(*) FROM orders WHERE customer_id = ? AND closed_at IS NULL').pluck(),
+    eraseCustomer: db.prepare(`
+      UPDATE customers SET name = 'Erased customer', phone = 'erased-' || id, phone_verified_at = NULL,
+             erased_at = @now, updated_at = @now
+       WHERE id = @id`),
+    eraseOrders: db.prepare(`
+      UPDATE orders SET customer_name = 'Erased customer', phone = '', address = 'Erased on request', landmark = '',
+             pincode = '', notes = '', location_lat = NULL, location_lng = NULL, location_accuracy_m = NULL, updated_at = @now
+       WHERE customer_id = @id`),
+    eraseAttemptNotes: db.prepare(`
+      UPDATE delivery_attempts SET note = '' WHERE order_id IN (SELECT id FROM orders WHERE customer_id = ?)`),
+    eraseOtp: db.prepare('DELETE FROM otp_challenges WHERE phone = ?'),
+    erasePhoneProofs: db.prepare('DELETE FROM phone_verifications WHERE phone = ?'),
     consentOf: db.prepare('SELECT marketing_consent FROM customers WHERE id = ?').pluck(),
     productNames: db.prepare(`
       SELECT i.product_name AS name FROM order_items i JOIN orders o ON o.id = i.order_id
@@ -90,7 +103,8 @@ function createCustomerService(db, logger) {
    * minOrders, activeDays (ordered within N days), inactiveDays (no order for N days).
    */
   function buildFilters({ q = '', consent = '', product = '', minOrders = 0, activeDays = 0, inactiveDays = 0 }, now, { consentedOnly = false } = {}) {
-    const where = consentedOnly ? ['c.marketing_consent = 1'] : [];
+    const where = ['c.erased_at IS NULL'];
+    if (consentedOnly) where.push('c.marketing_consent = 1');
     const params = [];
     if (q) {
       const like = `%${q.replace(/[\\%_]/g, (c) => `\\${c}`)}%`;
@@ -182,7 +196,7 @@ function createCustomerService(db, logger) {
     list(filters, { page = 1, pageSize = 25 } = {}) {
       const { total, rows } = query(filters, { limit: pageSize, offset: (page - 1) * pageSize });
       const products = productsByCustomer(rows.map((r) => r.id));
-      const consenting = db.prepare('SELECT COUNT(*) FROM customers WHERE marketing_consent = 1').pluck().get();
+      const consenting = db.prepare('SELECT COUNT(*) FROM customers WHERE marketing_consent = 1 AND erased_at IS NULL').pluck().get();
       return {
         customers: rows.map((r) => ({
           id: r.id,
@@ -212,6 +226,38 @@ function createCustomerService(db, logger) {
       if (!row) throw notFound('Customer not found.');
       recordConsent(id, false, 'admin');
       return { id, marketingConsent: false };
+    },
+
+    /**
+     * Erases a customer's personal data at their request (DPDP Act right to
+     * erasure). Name, phone, address, landmark, PIN code, notes and map pins
+     * go from the customer record and every one of their orders; what was
+     * ordered and paid stays, because tax law requires sales records. Refused
+     * while an order is still open, so a delivery never loses its address.
+     */
+    erase(id, now = Date.now()) {
+      const result = db
+        .transaction(() => {
+          const row = stmt.byId.get(id);
+          if (!row) throw notFound('Customer not found.');
+          if (row.erased_at) throw conflict("This customer's details have already been erased.", 'ALREADY_ERASED');
+          if (stmt.openOrders.get(id) > 0) {
+            throw conflict(
+              'This customer has an order that is still open. Erase their details after it is delivered or cancelled.',
+              'OPEN_ORDERS',
+            );
+          }
+          recordConsent(id, false, 'admin', now);
+          stmt.eraseAttemptNotes.run(id);
+          const orders = stmt.eraseOrders.run({ id, now }).changes;
+          stmt.eraseCustomer.run({ id, now });
+          stmt.eraseOtp.run(row.phone);
+          stmt.erasePhoneProofs.run(row.phone);
+          return { id, erasedOrders: orders };
+        })
+        .immediate();
+      logger.info('customer personal data erased', result);
+      return result;
     },
 
     /**

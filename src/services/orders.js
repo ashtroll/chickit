@@ -96,7 +96,11 @@ function createOrderService(db, config, logger, customers, payments) {
       UPDATE orders
          SET status = @to, status_reason = @reason, updated_at = @now,
              delivered_at = CASE WHEN @to = 'delivered' THEN @now ELSE delivered_at END,
-             closed_at = CASE WHEN @terminal = 1 THEN @now ELSE closed_at END
+             closed_at = CASE WHEN @terminal = 1 THEN @now ELSE closed_at END,
+             -- The map pin is only for this delivery (privacy notice): drop it once the order closes.
+             location_lat = CASE WHEN @terminal = 1 THEN NULL ELSE location_lat END,
+             location_lng = CASE WHEN @terminal = 1 THEN NULL ELSE location_lng END,
+             location_accuracy_m = CASE WHEN @terminal = 1 THEN NULL ELSE location_accuracy_m END
        WHERE id = @id AND status = @from`),
     latestSeq: db.prepare('SELECT COALESCE(MAX(board_seq), 0) FROM orders').pluck(),
     boardRows: db.prepare(`

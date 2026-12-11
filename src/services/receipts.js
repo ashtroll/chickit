@@ -208,7 +208,7 @@ function renderReceipt(order, copy, shop, { now = Date.now(), compress = true } 
   text(row.customer_name, PAGE.left, y, { width: colW });
   doc.font('Helvetica').fontSize(10);
   const custLines = [
-    `Phone: ${isShop ? `+91 ${row.phone}` : maskPhone(row.phone)}`,
+    row.phone ? `Phone: ${isShop ? `+91 ${row.phone}` : maskPhone(row.phone)}` : '',
     row.address,
     row.landmark ? `Landmark: ${row.landmark}` : '',
     row.pincode ? `PIN: ${row.pincode}` : '',

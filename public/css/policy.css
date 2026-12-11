@@ -1,0 +1,137 @@
+/* Policy pages (/refunds, /delivery, /privacy, /terms, /contact).
+
+   Loaded after app.css and reuses its tokens. These are documents, so the
+   shop's signage gives way to reading: one measured text column, a quiet
+   index of the five policies beside it, and an "In short" panel edged with
+   the green tile band so the plain-language summary is what people see first. */
+
+.policy-page { background: var(--paper); }
+
+.policy {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 1.5rem;
+  padding-top: 1.5rem;
+  padding-bottom: 4rem;
+}
+
+/* ---------- Index of policies ---------- */
+.policy__nav { min-width: 0; }
+.policy__nav-label {
+  font-size: 0.75rem; font-weight: 700; letter-spacing: 0.12em; text-transform: uppercase;
+  color: var(--ink-soft); margin-bottom: 0.5rem;
+}
+.policy__nav ul {
+  list-style: none; margin: 0 calc(var(--gutter) * -1); padding: 0 var(--gutter);
+  display: flex; gap: 0.5rem; overflow-x: auto; scrollbar-width: none;
+}
+.policy__nav ul::-webkit-scrollbar { display: none; }
+.policy__nav a {
+  display: block; white-space: nowrap; padding: 0.55rem 0.85rem;
+  border: 1px solid var(--rule); border-radius: var(--radius);
+  color: var(--ink-soft); font-size: 0.92rem; font-weight: 600; text-decoration: none;
+  transition: border-color 0.18s var(--ease), color 0.18s var(--ease);
+}
+.policy__nav a:hover { color: var(--ink); border-color: var(--ink); }
+.policy__nav a[aria-current='page'] { color: #fff; background: var(--accent); border-color: var(--accent); }
+
+@media (min-width: 960px) {
+  .policy {
+    grid-template-columns: 15rem minmax(0, 44rem);
+    column-gap: clamp(3rem, 6vw, 6rem);
+    padding-top: 3.5rem;
+    padding-bottom: 6rem;
+  }
+  .policy__nav { position: sticky; top: calc(var(--header-h) + 2.5rem); align-self: start; }
+  .policy__nav ul { display: block; margin: 0; padding: 0; overflow: visible; border-left: 1px solid var(--rule); }
+  .policy__nav a {
+    white-space: normal; border: 0; border-radius: 0; background: none;
+    padding: 0.5rem 0 0.5rem 1rem; margin-left: -1px; border-left: 3px solid transparent;
+  }
+  .policy__nav a:hover { border-color: var(--rule); }
+  .policy__nav a[aria-current='page'] { color: var(--ink); background: none; border-color: var(--accent); }
+}
+
+/* ---------- Document ---------- */
+.policy__doc { min-width: 0; outline: none; }
+.policy__meta { color: var(--ink-soft); font-size: 0.88rem; font-variant-numeric: tabular-nums; margin-bottom: 0.75rem; }
+.policy__title {
+  font-size: clamp(2.4rem, 7.5vw, 4.25rem); font-stretch: 75%; letter-spacing: -0.035em; line-height: 0.95;
+  max-width: 14ch; text-wrap: balance;
+}
+
+/* "In short": the summary customers actually read */
+.policy__short {
+  margin-top: 2rem; padding: 1.25rem 1.25rem 0.5rem;
+  background: var(--paper-bright); border-top: 4px solid var(--accent);
+}
+.policy__short-title {
+  font-family: var(--font); font-size: 0.75rem; font-weight: 700; letter-spacing: 0.12em; text-transform: uppercase;
+  color: var(--accent); line-height: 1.2;
+}
+.policy__short ol { list-style: none; margin: 0.5rem 0 0; padding: 0; counter-reset: short; }
+.policy__short li {
+  counter-increment: short;
+  display: grid; grid-template-columns: 2.4rem 1fr; gap: 0.5rem; align-items: baseline;
+  padding: 0.9rem 0; border-top: 1px solid var(--rule); font-size: 1.05rem; line-height: 1.45;
+}
+.policy__short li:first-child { border-top: 0; }
+.policy__short li::before {
+  content: counter(short, decimal-leading-zero);
+  font-family: var(--font-display); font-weight: 700; font-stretch: 75%; font-size: 1.15rem;
+  color: var(--accent); font-variant-numeric: tabular-nums;
+}
+@media (min-width: 640px) {
+  .policy__short { padding: 1.5rem 2rem 0.75rem; }
+  .policy__short li { font-size: 1.1rem; }
+}
+
+/* Full text */
+.policy__body { margin-top: 1rem; }
+.policy__body section { padding-top: 2.5rem; scroll-margin-top: calc(var(--header-h) + 1rem); }
+.policy__body h2 { font-size: clamp(1.5rem, 3.6vw, 1.9rem); font-stretch: 78%; letter-spacing: -0.02em; margin-bottom: 0.85rem; }
+.policy__body p, .policy__body li { max-width: 68ch; }
+.policy__body p + p, .policy__body p + ul, .policy__body p + ol, .policy__body ul + p, .policy__body ol + p, .policy__body dl + p, .policy__body p + dl { margin-top: 0.9rem; }
+.policy__body ul, .policy__body ol { margin: 0; padding: 0; list-style: none; display: grid; gap: 0.65rem; }
+.policy__body ul > li { position: relative; padding-left: 1.4rem; }
+/* A small green tile as the bullet */
+.policy__body ul > li::before {
+  content: ''; position: absolute; left: 0; top: 0.58em; width: 7px; height: 7px; background: var(--accent);
+}
+.policy__body ol { counter-reset: step; }
+.policy__body ol > li { counter-increment: step; position: relative; padding-left: 2rem; }
+.policy__body ol > li::before {
+  content: counter(step); position: absolute; left: 0; top: 0.05em;
+  display: grid; place-items: center; width: 1.45rem; height: 1.45rem; border-radius: 3px;
+  background: var(--accent-tint); color: var(--accent-strong); font-size: 0.82rem; font-weight: 700;
+}
+/* Links inside the text: ink with a green underline */
+.policy__doc a {
+  color: var(--ink); font-weight: 600;
+  text-decoration: underline; text-decoration-color: var(--accent); text-decoration-thickness: 1.5px; text-underline-offset: 3px;
+}
+.policy__doc a:hover { color: var(--accent-strong); }
+
+/* Fact lists: label and value on hairline rows */
+.facts { margin: 0; border-top: 1px solid var(--rule); }
+.facts > div { display: grid; gap: 0.15rem; padding: 0.8rem 0; border-bottom: 1px solid var(--rule); }
+.facts dt { font-size: 0.86rem; font-weight: 600; color: var(--ink-soft); }
+.facts dd { margin: 0; overflow-wrap: anywhere; }
+@media (min-width: 640px) {
+  .facts > div { grid-template-columns: 13rem 1fr; gap: 1.5rem; }
+  .facts dt { font-size: 0.92rem; padding-top: 0.08rem; }
+  .facts--wide > div { grid-template-columns: 15rem 1fr; }
+}
+
+/* ---------- Footer ---------- */
+.policy-footer { border-top: 1px solid var(--rule); padding: 1.75rem 0 2.5rem; color: var(--ink-soft); font-size: 0.88rem; }
+.policy-footer__inner { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 0.5rem 2rem; }
+
+/* ---------- Print: just the text ---------- */
+@media print {
+  .site-header .btn, .policy__nav, .skip-link { display: none !important; }
+  .site-header { position: static; border: 0; }
+  .policy { display: block; padding: 0; }
+  .policy__short { border: 1px solid #000; border-top-width: 4px; }
+  .policy__doc a { text-decoration: none; }
+}
