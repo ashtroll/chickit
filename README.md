@@ -505,6 +505,22 @@ Certbot installs a timer that renews automatically; test it with
 
 **9. Updating to a new version**
 
+From your own computer, on the branch you want live, with everything committed:
+
+```bash
+npm run deploy
+```
+
+It runs the tests, pushes the branch to GitHub, backs up the database on the server,
+installs packages only if they changed, restarts the app and checks `/health`. If the
+new version does not start, it switches back to the previous one. It connects as
+`ubuntu@chickit.app` with `~/.ssh/chickit-key.pem`; change these with `DEPLOY_HOST`,
+`DEPLOY_USER` and `DEPLOY_KEY`. On Windows run it from Git Bash or any terminal where
+`bash` works. Browsers re-check pages, scripts and styles on every visit, so customers
+see the new version on their next page load.
+
+To update by hand on the server instead:
+
 ```bash
 sudo -iu chickit bash -c 'cd ~/app && npm run backup && git pull && npm ci --omit=dev && pm2 reload chickit'
 ```

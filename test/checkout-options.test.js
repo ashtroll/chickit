@@ -226,3 +226,14 @@ test('the privacy policy names WhatsApp and Google only when they are switched o
   assert.match(p2, /Google Maps/);
   assert.match(p2, /code sent on WhatsApp/);
 });
+
+test('pages, scripts and styles are re-checked on every visit so a deploy shows at once', async () => {
+  const t = await server({});
+  for (const url of ['/', '/js/store.js', '/js/mappin.js', '/css/app.css']) {
+    const res = await t.request('GET', url);
+    assert.equal(res.status, 200, url);
+    assert.equal(res.headers.get('cache-control'), 'no-cache', url);
+  }
+  const font = await t.request('GET', '/fonts/archivo-latin-ext-wdth.woff2');
+  assert.match(font.headers.get('cache-control'), /immutable/);
+});

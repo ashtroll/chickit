@@ -14,6 +14,7 @@
     "init-db": "node --env-file-if-exists=.env scripts/init-db.js",
     "backup": "node --env-file-if-exists=.env scripts/backup.js",
     "verify-offsite": "node --env-file-if-exists=.env scripts/verify-offsite.js",
+    "deploy": "bash scripts/deploy.sh",
     "test": "node --test --test-concurrency=1 \"test/*.test.js\""
   },
   "dependencies": {

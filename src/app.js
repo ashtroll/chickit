@@ -119,7 +119,9 @@ async function createApp(config, { logger = createLogger(config.logLevel), fetch
       index: 'index.html',
       maxAge: config.isProduction ? '1h' : 0,
       setHeaders(res, filePath) {
-        if (filePath.endsWith('.html')) res.set('Cache-Control', 'no-cache');
+        // Pages, scripts and styles are re-checked on every visit (a cheap 304 when
+        // unchanged), so a deploy shows up at once and never mixes old and new code.
+        if (/\.(html|js|css)$/.test(filePath)) res.set('Cache-Control', 'no-cache');
         if (filePath.endsWith('.woff2')) res.set('Cache-Control', 'public, max-age=31536000, immutable');
       },
     }),
