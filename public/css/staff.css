@@ -102,7 +102,7 @@
 .metric dt { font-weight: 700; color: var(--ink-soft); font-size: 0.95rem; }
 .metric dd { margin: 0; font-size: clamp(1.6rem, 6vw, 2.3rem); font-family: var(--font-display); font-weight: 700; font-stretch: 78%; line-height: 1.1; }
 .metrics--lead .metric { border-color: var(--ink); }
-.metrics--lead .metric:first-child dd { color: var(--accent); }
+.metrics--lead .metric:first-child dd { color: var(--ink); }
 .metric__note { font-size: 0.85rem; color: var(--ink-soft); }
 
 /* Admin orders */
@@ -171,7 +171,7 @@
 }
 .duty__dot { width: 12px; height: 12px; border-radius: 50%; background: #7C8A83; }
 .duty[aria-checked='true'] { background: var(--paper-bright); color: var(--ink); }
-.duty[aria-checked='true'] .duty__dot { background: var(--accent); box-shadow: 0 0 0 3px var(--accent-tint); }
+.duty[aria-checked='true'] .duty__dot { background: var(--ok); box-shadow: 0 0 0 3px var(--ok-tint); }
 .duty.is-busy { opacity: 0.7; }
 
 .rider-panel { display: grid; gap: 1.75rem; max-width: 640px; }
@@ -219,10 +219,10 @@
   background: var(--readout-bg); color: var(--readout); caret-color: var(--readout);
   box-shadow: inset 0 0 0 1px #26302A, inset 0 3px 10px rgba(0, 0, 0, 0.55);
   font-family: var(--font); font-stretch: 62%; font-weight: 600; font-size: 3rem; line-height: 1; letter-spacing: 0.3em;
-  font-variant-numeric: tabular-nums; text-shadow: 0 0 14px rgba(255, 90, 54, 0.5);
+  font-variant-numeric: tabular-nums; text-shadow: 0 0 14px rgba(244, 156, 9, 0.45);
 }
 .code-input::selection { background: var(--readout-off); color: var(--readout); }
-.code-input:focus-visible { outline: none; box-shadow: inset 0 0 0 1px #26302A, 0 0 0 3px var(--paper), 0 0 0 6px var(--accent); }
+.code-input:focus-visible { outline: none; box-shadow: inset 0 0 0 1px #26302A, 0 0 0 3px var(--paper), 0 0 0 6px var(--ink); }
 .attempt { display: grid; gap: 0.75rem; }
 .attempt .pay-option { padding: 0.7rem 0.85rem; }
 
@@ -315,6 +315,6 @@
 .swatch input { position: absolute; inset: 0; width: 100%; height: 100%; margin: 0; opacity: 0; cursor: pointer; }
 .swatch:has(input:checked) { box-shadow: 0 0 0 3px var(--paper-bright), 0 0 0 5px var(--ink); }
 .swatch:has(input:checked)::after { content: ''; position: absolute; left: 14px; top: 9px; width: 10px; height: 17px; border: solid #fff; border-width: 0 3px 3px 0; transform: rotate(45deg); }
-.swatch:has(input:focus-visible) { outline: 3px solid var(--accent); outline-offset: 4px; }
+.swatch:has(input:focus-visible) { outline: 3px solid var(--ink); outline-offset: 4px; }
 .data-table--zones { min-width: 640px; }
 .data-table--zones tr.is-off th, .data-table--zones tr.is-off td { opacity: 0.6; }

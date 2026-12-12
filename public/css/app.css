@@ -45,26 +45,29 @@
 }
 
 :root {
-  /* Surfaces: white wall tiles */
-  --paper: #F3F6F4;          /* page background */
+  /* Colours from the logo: the rooster's cream face, its black outline,
+     the red comb and the orange beak. */
+  /* Surfaces */
+  --paper: #FBF7EF;          /* page background: the cream of the logo */
   --paper-bright: #FFFFFF;   /* inputs, drawer, raised surfaces */
-  --surface: #E4EBE7;        /* quiet fills: placeholders, selected rows */
-  --rule: #D0DAD4;           /* hairlines */
+  --surface: #F1E9DA;        /* quiet fills: placeholders, selected rows */
+  --rule: #E2D7C4;           /* hairlines */
   /* Text */
-  --ink: #14201A;            /* 15.9:1 on paper */
-  --ink-soft: #4B5952;       /* 6.9:1 on paper */
-  /* Brand: the green tile band */
-  --accent: #0B6B4D;         /* primary actions, 6.5:1 with white */
-  --accent-strong: #07543C;  /* hover / pressed */
-  --accent-tint: #DCEEE5;
-  --lemon: #CDEBDB;          /* soft highlight (badges, banners); always with ink text */
-  /* The scale readout */
-  --readout-bg: #0F1612;
-  --readout: #FF5A36;        /* 6.4:1 on the readout background */
-  --readout-off: #2E1D18;    /* unlit segments */
+  --ink: #171310;            /* the logo's outline; 17.6:1 on paper */
+  --ink-soft: #5B5149;       /* 7.2:1 on paper */
+  /* Brand: the comb */
+  --brand-red: #E71F20;      /* the logo red, for marks and rules (not small text) */
+  --accent: #CC1D20;         /* primary actions: a shade deeper so white text reads, 5.5:1 */
+  --accent-strong: #A3161A;  /* hover / pressed */
+  --accent-tint: #FCE3DF;
+  --lemon: #FDE8BF;          /* the beak, softened: badges and banners, always with ink text */
+  /* The scale readout: the beak orange, lit */
+  --readout-bg: #15110E;
+  --readout: #F49C09;        /* 8.6:1 on the readout background */
+  --readout-off: #2E2416;    /* unlit segments */
   /* Feedback */
-  --alert: #B3261E;          /* errors, new orders; 6.5:1 on white */
-  --alert-tint: #FBE9E7;
+  --alert: #A0170F;          /* errors, new orders: deeper than the brand red; 7.6:1 on white */
+  --alert-tint: #FBE7E2;
   --ok: #1F5A34;
   --ok-tint: #E2ECE2;
   --warn: #8A5300;
@@ -170,17 +173,21 @@ p { margin: 0; }
 
 /* ---------- Brand + header ---------- */
 .brand { display: inline-flex; align-items: center; gap: 0.5rem; color: var(--ink); text-decoration: none; }
-/* Mark: a green block with a lemon wedge cut from one corner */
-.brand__mark {
-  width: 26px; height: 26px; border-radius: 3px; flex: none;
-  background: linear-gradient(var(--accent) 0 0) 0 0 / 11px 11px no-repeat, linear-gradient(var(--accent) 0 0) 15px 0 / 11px 11px no-repeat, linear-gradient(var(--accent) 0 0) 0 15px / 11px 11px no-repeat, linear-gradient(var(--readout) 0 0) 15px 15px / 11px 11px no-repeat;
-}
+/* The rooster, then the Chickit lettering. The lettering is a mask filled with
+   the text colour, so it is ink on cream and white on the dark staff bar. */
+.brand__mark { width: 40px; height: 40px; flex: none; }
 .brand__name {
-  font-family: var(--font-display); font-weight: 800; font-stretch: 75%;
-  font-size: 1.65rem; letter-spacing: -0.03em; line-height: 1;
+  --h: 27px;
+  display: block; width: calc(var(--h) * 518 / 150); height: var(--h);
+  overflow: hidden; white-space: nowrap; text-indent: 110%;
+  background: currentColor;
+  -webkit-mask: url('/img/chickit-name.png') no-repeat center / contain;
+  mask: url('/img/chickit-name.png') no-repeat center / contain;
 }
-.brand--small .brand__mark { width: 22px; height: 22px; background: linear-gradient(var(--accent) 0 0) 0 0 / 9px 9px no-repeat, linear-gradient(var(--accent) 0 0) 13px 0 / 9px 9px no-repeat, linear-gradient(var(--accent) 0 0) 0 13px / 9px 9px no-repeat, linear-gradient(var(--readout) 0 0) 13px 13px / 9px 9px no-repeat; }
-.brand--small .brand__name { font-size: 1.4rem; }
+.brand--small { gap: 0.4rem; }
+.brand--small .brand__mark { width: 32px; height: 32px; }
+.brand--small .brand__name { --h: 22px; }
+@media (forced-colors: active) { .brand__name { background: CanvasText; } }
 
 .site-header { position: sticky; top: 0; z-index: 20; background: var(--paper); border-bottom: 1px solid var(--rule); }
 .site-header__inner { display: flex; align-items: center; justify-content: space-between; min-height: var(--header-h); gap: 1rem; }
@@ -306,11 +313,11 @@ p { margin: 0; }
 .weights { display: flex; gap: 0.4rem; }
 .weights button {
   flex: 1; min-height: 44px; padding: 0 0.3rem;
-  border: 1.5px solid var(--accent); border-radius: 6px; background: var(--paper-bright); color: var(--accent);
+  border: 1.5px solid var(--ink); border-radius: 6px; background: var(--paper-bright); color: var(--ink);
   font-weight: 700; font-size: 0.95rem; font-variant-numeric: tabular-nums; white-space: nowrap;
   transition: background-color 0.15s, color 0.15s;
 }
-.weights button:hover { background: var(--accent); color: #fff; }
+.weights button:hover { background: var(--ink); color: #fff; }
 .weights button:disabled { border-color: var(--rule); color: var(--ink-soft); background: transparent; cursor: not-allowed; }
 
 @media (min-width: 760px) {
@@ -326,14 +333,14 @@ p { margin: 0; }
 /* Quantity stepper */
 .stepper {
   display: flex; align-items: center; justify-content: space-between;
-  border: 1.5px solid var(--accent); border-radius: 6px; min-height: 44px; background: var(--paper-bright); overflow: hidden;
+  border: 1.5px solid var(--ink); border-radius: 6px; min-height: 44px; background: var(--paper-bright); overflow: hidden;
 }
 .stepper button {
-  width: 46px; align-self: stretch; border: 0; background: var(--accent); color: #fff;
+  width: 46px; align-self: stretch; border: 0; background: var(--ink); color: #fff;
   font-size: 1.35rem; font-weight: 600; line-height: 1; display: grid; place-items: center;
   transition: background-color 0.15s;
 }
-.stepper button:hover:not(:disabled) { background: var(--accent-strong); }
+.stepper button:hover:not(:disabled) { background: var(--accent); }
 .stepper button:disabled { background: var(--surface); color: var(--ink-soft); cursor: not-allowed; }
 .stepper output { font-weight: 700; font-size: 1rem; min-width: 4.25rem; text-align: center; font-variant-numeric: tabular-nums; color: var(--ink); }
 .stepper--sm { min-height: 40px; }
@@ -365,7 +372,7 @@ p { margin: 0; }
 .scale__value {
   position: relative; z-index: 0; white-space: nowrap;
   font-family: var(--font); font-stretch: 62%; font-weight: 600; font-size: 1.65rem; line-height: 1.05; letter-spacing: 0.03em;
-  font-variant-numeric: tabular-nums; text-shadow: 0 0 12px rgba(255, 90, 54, 0.5);
+  font-variant-numeric: tabular-nums; text-shadow: 0 0 12px rgba(244, 156, 9, 0.45);
 }
 .scale__value::before { content: attr(data-ghost); position: absolute; left: 0; top: 0; z-index: -1; color: var(--readout-off); text-shadow: none; }
 .scale__value.is-tick { animation: tick 0.35s ease-out; }
@@ -384,16 +391,14 @@ p { margin: 0; }
 /* ---------- Footer ---------- */
 .site-footer { background: var(--ink); color: var(--paper); padding: 3.5rem 0 3rem; }
 .site-footer__inner { display: grid; gap: 0.75rem; }
-.site-footer__brand {
-  font-family: var(--font-display); font-weight: 700; font-stretch: 84%; letter-spacing: -0.04em;
-  font-size: clamp(3rem, 11vw, 6rem); line-height: 0.9; color: var(--lemon); margin-bottom: 0.75rem;
-}
-.site-footer p:not(.site-footer__brand) { color: #C3CEC8; max-width: 48ch; }
+/* The wordmark as drawn: the white sticker with the tagline, made for a dark ground */
+.site-footer__brand { width: clamp(220px, 40vw, 320px); height: auto; margin: 0 0 1rem -0.4rem; }
+.site-footer p { color: #CFC6BA; max-width: 48ch; }
 .site-footer a { color: var(--paper); font-weight: 700; }
 /* Policy links: a plain list, set apart by a hairline like the tile grout */
-.site-footer__links { margin-top: 1.25rem; padding-top: 1.25rem; border-top: 1px solid #2F3D36; }
+.site-footer__links { margin-top: 1.25rem; padding-top: 1.25rem; border-top: 1px solid #3A322B; }
 .site-footer__links ul, .track-footer ul { list-style: none; margin: 0; padding: 0; display: flex; flex-wrap: wrap; gap: 0.35rem 1.4rem; }
-.site-footer__links a { display: inline-block; padding: 0.3rem 0; font-weight: 600; font-size: 0.92rem; color: #C3CEC8; text-decoration: none; }
+.site-footer__links a { display: inline-block; padding: 0.3rem 0; font-weight: 600; font-size: 0.92rem; color: #CFC6BA; text-decoration: none; }
 .site-footer__links a:hover { color: var(--paper); text-decoration: underline; text-underline-offset: 4px; }
 @media (min-width: 900px) {
   .site-footer__inner { grid-template-columns: 1.4fr 1fr; align-items: end; column-gap: 3rem; }
@@ -456,7 +461,7 @@ p { margin: 0; }
 }
 .field input:hover, .field textarea:hover, .field select:hover { border-color: var(--ink-soft); }
 .field textarea { resize: vertical; min-height: 90px; }
-.field input:focus-visible, .field textarea:focus-visible, .field select:focus-visible { border-color: var(--accent); box-shadow: 0 0 0 3px var(--accent-tint); }
+.field input:focus-visible, .field textarea:focus-visible, .field select:focus-visible { border-color: var(--ink); box-shadow: 0 0 0 3px var(--lemon); }
 .field [aria-invalid='true'] { border-color: var(--alert) !important; background: var(--alert-tint) !important; }
 .field__hint { font-size: 0.84rem; color: var(--ink-soft); }
 .field__error { font-size: 0.86rem; font-weight: 700; color: var(--alert); }
@@ -503,9 +508,9 @@ p { margin: 0; }
   content: ''; position: absolute; left: calc(0.875rem - 1px); top: 1.85rem; bottom: 0.15rem; width: 2px; background: var(--rule);
 }
 .timeline li:last-child::before { display: none; }
-.timeline li.is-done::before { background: var(--accent); }
+.timeline li.is-done::before { background: var(--ink); }
 .timeline__dot { width: 1.75rem; height: 1.75rem; border-radius: 50%; border: 2px solid var(--rule); background: var(--paper); display: grid; place-items: center; position: relative; z-index: 1; }
-.timeline li.is-done .timeline__dot { background: var(--accent); border-color: var(--accent); }
+.timeline li.is-done .timeline__dot { background: var(--ink); border-color: var(--ink); }
 .timeline li.is-done .timeline__dot::after { content: ''; width: 9px; height: 5px; border: solid #fff; border-width: 0 0 2px 2px; transform: translateY(-1px) rotate(-45deg); }
 .timeline li.is-current .timeline__dot { background: var(--lemon); border-color: var(--ink); }
 .timeline li.is-current .timeline__dot::after { content: ''; width: 7px; height: 7px; border-radius: 50%; background: var(--ink); animation: pulse 1.6s ease-in-out infinite; }
@@ -526,7 +531,7 @@ p { margin: 0; }
 .toasts { position: fixed; z-index: 90; left: 50%; bottom: calc(1rem + env(safe-area-inset-bottom)); transform: translateX(-50%); display: grid; gap: 0.5rem; width: min(92vw, 420px); pointer-events: none; }
 .toast { pointer-events: auto; padding: 0.85rem 1.1rem; border-radius: var(--radius); background: var(--ink); color: var(--paper); font-weight: 600; animation: toast-in 0.25s var(--ease); }
 .toast--error { background: var(--alert); color: #fff; }
-.toast--success { background: var(--accent); color: #fff; }
+.toast--success { background: var(--ok); color: #fff; }
 @keyframes toast-in { from { opacity: 0; transform: translateY(8px); } }
 
 .modal { width: min(92vw, 460px); padding: 0; border: 0; border-radius: var(--radius-lg); background: var(--paper); color: var(--ink); }
@@ -588,7 +593,7 @@ body:has(.view.has-scale:not([hidden])) .toasts { bottom: calc(5.5rem + env(safe
   background: var(--readout-bg); color: var(--readout);
   box-shadow: inset 0 0 0 1px #26302A, inset 0 3px 10px rgba(0, 0, 0, 0.55);
   font-family: var(--font); font-stretch: 62%; font-weight: 600; font-size: 3.2rem; line-height: 1; letter-spacing: 0.14em;
-  font-variant-numeric: tabular-nums; text-shadow: 0 0 14px rgba(255, 90, 54, 0.5);
+  font-variant-numeric: tabular-nums; text-shadow: 0 0 14px rgba(244, 156, 9, 0.45);
 }
 .handover__title { font-family: var(--font-display); font-weight: 700; font-stretch: 80%; font-size: 1.25rem; line-height: 1.2; align-self: end; }
 .handover__hint { color: var(--ink-soft); font-size: 0.92rem; align-self: start; max-width: 36ch; }
@@ -597,7 +602,7 @@ body:has(.view.has-scale:not([hidden])) .toasts { bottom: calc(5.5rem + env(safe
 
 /* ---------- Exact location at checkout ---------- */
 .locate { display: grid; gap: 0.4rem; justify-items: start; padding: 0.85rem 0.95rem; border: 1.5px dashed var(--rule); border-radius: var(--radius); }
-.locate.is-set { border-style: solid; border-color: var(--accent); background: var(--accent-tint); }
+.locate.is-set { border-style: solid; border-color: var(--ok); background: var(--ok-tint); }
 /* A pin outside the delivery zones: not done yet. */
 .locate.is-set.is-outside { border-color: var(--alert); background: var(--alert-tint); }
 .locate__status { font-size: 0.9rem; color: var(--ink-soft); }
@@ -673,4 +678,4 @@ body:has(.view.has-scale:not([hidden])) .toasts { bottom: calc(5.5rem + env(safe
 .map-dialog .leaflet-control-attribution { font-size: 0.7rem; }
 .map-dialog .map-accuracy { fill: var(--accent); fill-opacity: 0.12; stroke: var(--accent); stroke-opacity: 0.5; stroke-width: 1.5; }
 .map-dialog .map-you { fill: #1A73E8; fill-opacity: 1; stroke: #fff; stroke-width: 3; }
-.map-dialog .map-service { fill: var(--accent); fill-opacity: 0.08; stroke: var(--accent); stroke-opacity: 0.7; stroke-width: 2; stroke-dasharray: 6 5; }
+.map-dialog .map-service { fill: var(--ok); fill-opacity: 0.1; stroke: var(--ok); stroke-opacity: 0.7; stroke-width: 2; stroke-dasharray: 6 5; }

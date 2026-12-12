@@ -5,8 +5,20 @@
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
   <title>Chickit | Fresh chicken, cut to order</title>
   <meta name="description" content="Order fresh chicken from your local Chickit butcher. Cut when you order, delivered to your door. Pay securely online by UPI or card.">
-  <meta name="theme-color" content="#F3F6F4">
-  <link rel="icon" href="/img/favicon.svg" type="image/svg+xml">
+  <meta name="theme-color" content="#FBF7EF">
+  <link rel="icon" href="/favicon.ico" sizes="48x48">
+  <link rel="icon" href="/img/favicon-64.png" type="image/png" sizes="64x64">
+  <link rel="apple-touch-icon" href="/img/apple-touch-icon.png">
+  <link rel="manifest" href="/site.webmanifest">
+  <meta property="og:type" content="website">
+  <meta property="og:site_name" content="Chickit">
+  <meta property="og:title" content="Chickit | Fresh Cut. Delivered.">
+  <meta property="og:description" content="Fresh chicken, cut when you order and delivered to your door in Bareilly.">
+  <meta property="og:image" content="https://chickit.app/img/og-image.jpg">
+  <meta property="og:image:width" content="1200">
+  <meta property="og:image:height" content="630">
+  <meta property="og:image:alt" content="The Chickit rooster and the words Fresh Cut. Delivered.">
+  <meta name="twitter:card" content="summary_large_image">
   <link rel="preload" href="/fonts/bricolage-latin.woff2" as="font" type="font/woff2" crossorigin>
   <link rel="preload" href="/fonts/archivo-latin-wdth.woff2" as="font" type="font/woff2" crossorigin>
   <link rel="stylesheet" href="/css/app.css">
@@ -21,8 +33,8 @@
     <header class="site-header">
       <div class="wrap site-header__inner">
         <a class="brand" href="/" aria-label="Chickit home">
-          <span class="brand__mark" aria-hidden="true"></span>
-          <span class="brand__name">Chickit</span>
+          <img class="brand__mark" src="/img/logo-96.png" srcset="/img/logo-96.png 96w, /img/logo-192.png 192w" sizes="40px" alt="" width="40" height="40">
+          <span class="brand__name" aria-hidden="true">Chickit</span>
         </a>
         <p class="site-header__tag" id="delivery-note">Delivered from your local butcher</p>
         <button type="button" class="cart-button" id="cart-open" aria-haspopup="dialog" aria-controls="cart-drawer">
@@ -68,7 +80,7 @@
 
     <footer class="site-footer">
       <div class="wrap site-footer__inner">
-        <p class="site-footer__brand">Chickit</p>
+        <img class="site-footer__brand" src="/img/chickit-sticker.webp" alt="Chickit: Fresh Cut. Delivered." width="320" height="117" loading="lazy">
         <p>Fresh chicken from your local butcher. Pay securely online by UPI, card or netbanking.</p>
         <p id="footer-phone"></p>
         <nav class="site-footer__links" aria-label="Shop policies">
@@ -209,7 +221,7 @@
   <div id="view-track" class="view" hidden>
     <header class="site-header">
       <div class="wrap site-header__inner">
-        <a class="brand" href="/" aria-label="Chickit home"><span class="brand__mark" aria-hidden="true"></span><span class="brand__name">Chickit</span></a>
+        <a class="brand" href="/" aria-label="Chickit home"><img class="brand__mark" src="/img/logo-96.png" srcset="/img/logo-96.png 96w, /img/logo-192.png 192w" sizes="40px" alt="" width="40" height="40"><span class="brand__name" aria-hidden="true">Chickit</span></a>
         <a class="btn btn--outline btn--sm" href="/">Order more</a>
       </div>
     </header>
@@ -231,7 +243,7 @@
   <div id="view-staff" class="view staff" hidden>
     <header class="staff-bar">
       <div class="staff-bar__inner">
-        <span class="brand brand--small"><span class="brand__mark" aria-hidden="true"></span><span class="brand__name">Chickit</span></span>
+        <span class="brand brand--small"><img class="brand__mark" src="/img/logo-96.png" srcset="/img/logo-96.png 96w, /img/logo-192.png 192w" sizes="40px" alt="" width="32" height="32"><span class="brand__name">Chickit</span></span>
         <span class="staff-bar__role" id="staff-role"></span>
         <div class="staff-bar__actions" id="staff-actions"></div>
       </div>
