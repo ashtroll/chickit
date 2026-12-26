@@ -271,6 +271,47 @@ function productForm(product = null) {
   const field = (id, label, input, hint) =>
     el('div', { class: 'field' }, el('label', { for: `p-${id}` }, label), input, hint ? el('p', { class: 'field__hint', id: `p-${id}-hint` }, hint) : null, el('p', { class: 'field__error', id: `p-${id}-error` }));
 
+  // Prices are set by hand for each pack up to 1 kg; above 1 kg the 1 kg price is the rate per kg.
+  const PRICE_INPUTS = [
+    ['price250g', '250 g', 250],
+    ['price500g', '500 g', 500],
+    ['price750g', '750 g', 750],
+    ['pricePerKg', '1 kg', 1000],
+  ];
+  const priceInput = (name, grams) =>
+    el('input', {
+      id: `p-${name}`, name, type: 'number', inputmode: 'numeric', min: 1, max: 100000, step: 1, required: true,
+      value: product ? String(product.prices?.[grams] ?? (product.pricePerKg * grams) / 1000) : '',
+      'aria-describedby': `p-prices-hint p-${name}-error`,
+    });
+  const fillButton = el('button', {
+    type: 'button',
+    class: 'link-btn',
+    text: 'Fill smaller packs from the 1 kg price',
+    onclick: () => {
+      const perKg = Number(form.elements.pricePerKg.value);
+      if (!Number.isInteger(perKg) || perKg < 1) {
+        showFieldErrors(form, { pricePerKg: 'Enter the 1 kg price first.' }, 'p-')?.focus();
+        return;
+      }
+      for (const [name, , grams] of PRICE_INPUTS.slice(0, 3)) form.elements[name].value = String(Math.max(1, Math.round((perKg * grams) / 1000)));
+    },
+  });
+  const priceGrid = el(
+    'fieldset',
+    { class: 'field price-grid' },
+    el('legend', {}, 'Prices (₹)'),
+    el(
+      'div',
+      { class: 'price-grid__row' },
+      PRICE_INPUTS.map(([name, label, grams]) =>
+        el('div', { class: 'price-grid__cell' }, el('label', { for: `p-${name}` }, label), priceInput(name, grams), el('p', { class: 'field__error', id: `p-${name}-error` })),
+      ),
+    ),
+    el('p', { class: 'field__hint', id: 'p-prices-hint' }, 'Whole rupees. Above 1 kg the price rises at the 1 kg rate (1.5 kg = 1.5 × the 1 kg price). Existing orders keep the price they were placed at.'),
+    fillButton,
+  );
+
   const submit = el('button', { type: 'submit', class: 'btn btn--primary' }, isEdit ? 'Save changes' : 'Add product');
   const alertBox = el('p', { class: 'form-alert', role: 'alert', hidden: true });
   const form = el(
@@ -287,7 +328,7 @@ function productForm(product = null) {
         field('name', 'Product name', el('input', { id: 'p-name', name: 'name', required: true, maxlength: 60, value: product?.name || '' })),
         field('category', 'Category', el('input', { id: 'p-category', name: 'category', required: true, maxlength: 30, list: 'p-category-list', value: product?.category || '' }), 'Customers filter by category on the shop.'),
         el('datalist', { id: 'p-category-list' }, categories.map((c) => el('option', { value: c }))),
-        field('pricePerKg', 'Price per kg (₹)', el('input', { id: 'p-pricePerKg', name: 'pricePerKg', type: 'number', inputmode: 'numeric', min: 1, max: 100000, step: 1, required: true, value: product ? String(product.pricePerKg) : '' }), 'Whole rupees. Existing orders keep the price they were placed at.'),
+        priceGrid,
         field('description', 'Short description', el('textarea', { id: 'p-description', name: 'description', maxlength: 240, rows: 3 }, product?.description || '')),
         el('label', { class: 'check' }, el('input', { type: 'checkbox', name: 'isAvailable', checked: product ? product.isAvailable : true }), 'Available today'),
       ),
@@ -308,10 +349,16 @@ function productForm(product = null) {
     const errors = {};
     const name = form.elements.name.value.trim();
     const category = form.elements.category.value.trim();
-    const price = form.elements.pricePerKg.value.trim();
+    const prices = Object.fromEntries(PRICE_INPUTS.map(([field]) => [field, form.elements[field].value.trim()]));
     if (name.length < 2) errors.name = 'Enter a product name.';
     if (category.length < 2) errors.category = 'Enter a category.';
-    if (!/^\d{1,6}$/.test(price) || Number(price) < 1 || Number(price) > 100000) errors.pricePerKg = 'Enter a whole number of rupees between 1 and 100000.';
+    let previous = 0;
+    for (const [field] of PRICE_INPUTS) {
+      const price = prices[field];
+      if (!/^\d{1,6}$/.test(price) || Number(price) < 1 || Number(price) > 100000) errors[field] = 'Whole rupees, 1 to 100000.';
+      else if (Number(price) < previous) errors[field] = 'Cannot be less than the smaller pack.';
+      else previous = Number(price);
+    }
     const first = showFieldErrors(form, errors, 'p-');
     if (first) {
       first.focus();
@@ -320,7 +367,7 @@ function productForm(product = null) {
     const fd = new FormData();
     fd.set('name', name);
     fd.set('category', category);
-    fd.set('pricePerKg', price);
+    for (const [field] of PRICE_INPUTS) fd.set(field, prices[field]);
     fd.set('description', form.elements.description.value.trim());
     fd.set('isAvailable', String(form.elements.isAvailable.checked));
     if (removeImage?.checked) fd.set('removeImage', 'true');
@@ -408,7 +455,7 @@ async function renderProductsTab() {
                 'div',
                 { class: 'admin-product__info' },
                 el('p', { class: 'stock-row__name' }, p.name),
-                el('p', { class: 'stock-row__meta' }, `${p.category}, ${formatINR(p.pricePerKg)}/kg`),
+                el('p', { class: 'stock-row__meta' }, `${p.category}. 250 g ${formatINR(p.prices?.[250] ?? p.pricePerKg / 4)}, 500 g ${formatINR(p.prices?.[500] ?? p.pricePerKg / 2)}, 1 kg ${formatINR(p.pricePerKg)}`),
                 el('span', { class: `badge ${p.isAvailable ? 'badge--delivered' : 'badge--cancelled'}` }, p.isAvailable ? 'Available' : 'Sold out'),
               ),
               el(

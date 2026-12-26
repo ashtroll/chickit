@@ -94,7 +94,7 @@ test('receipt helpers: Indian amount in words and PDF-safe text', async () => {
     product_name: `Item ${i + 1}`,
     category: 'Test',
     price_per_kg_paise: 10000,
-    quantity_half_kg: 2,
+    quantity_grams: 1000,
     line_total_paise: 10000,
   }));
   const row = {

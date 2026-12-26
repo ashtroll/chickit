@@ -2,22 +2,36 @@
 import { takePayment } from './pay.js';
 import { pickLocation } from './mappin.js';
 import { insideAny } from './geo.js';
-import { el, $, api, ApiError, formatINR, formatKg, uuid, toast, withBusy, showFieldErrors, JUST_PLACED_KEY, telHref } from './lib.js';
+import { el, $, api, ApiError, formatINR, formatKg, uuid, toast, withBusy, showFieldErrors, JUST_PLACED_KEY, telHref, whatsappHref } from './lib.js';
 
-const CART_KEY = 'chickit.cart.v1';
+const CART_KEY = 'chickit.cart.v2'; // productId -> grams
+const OLD_CART_KEY = 'chickit.cart.v1'; // productId -> half-kg units, from before 250 g packs
 const ORDERS_KEY = 'chickit.orders.v1';
 const VERIFIED_KEY = 'chickit.phoneVerification';
-const LAST_ORDER_KEY = 'chickit.lastOrder.v1'; // productId -> half-kg units of the last order placed here
+const LAST_ORDER_KEY = 'chickit.lastOrder.v2'; // productId -> grams of the last order placed here
 const DETAILS_KEY = 'chickit.details.v1'; // delivery details, only if the customer chose to save them
-const QUICK_UNITS = [1, 2, 4]; // 0.5 kg, 1 kg, 2 kg
-const MAX_UNITS = 40; // 20 kg in 0.5 kg units, same as the server
+const STEP = 250; // grams; every weight is a multiple of this
+const WEIGHTS = [250, 500, 750, 1000]; // the set-price packs shown on each card
+const DEFAULT_PICK = 500;
+const maxGrams = () => (state.config.maxOrderKg || 10) * 1000; // same limit as the server; above it, a bulk order
+const validGrams = (g) => Number.isInteger(g) && g >= STEP && g % STEP === 0 && g <= 20000;
+
+/**
+ * Same rule as the server (src/lib/pricing.js): up to 1 kg each pack has its
+ * own price set by the shop; above 1 kg the price rises at the 1 kg rate.
+ */
+function priceFor(product, grams) {
+  if (grams <= 1000 && product.prices?.[grams]) return product.prices[grams];
+  return (product.pricePerKg * grams) / 1000;
+}
 
 const state = {
   products: [],
   byId: new Map(),
   category: 'All',
-  cart: new Map(), // productId -> half-kg units
-  config: { deliveryFee: 0, shopPhone: '', otpRequired: false, paymentMethods: ['online'] },
+  cart: new Map(), // productId -> grams
+  pick: new Map(), // productId -> grams chosen on the card before adding
+  config: { deliveryFee: 0, shopPhone: '', bulkOrderPhone: '', maxOrderKg: 10, otpRequired: false, paymentMethods: ['online'] },
   otp: null, // { phone, challengeId, resendAfter } while a code is pending
   loaded: false,
   idempotencyKey: null,
@@ -31,10 +45,16 @@ let started = false;
 // ---------------- Cart persistence ----------------
 function loadCart() {
   try {
-    const raw = JSON.parse(localStorage.getItem(CART_KEY) || '{}');
-    for (const [id, units] of Object.entries(raw)) {
-      const n = Number(units);
-      if (/^\d+$/.test(id) && Number.isInteger(n) && n >= 1 && n <= MAX_UNITS) state.cart.set(Number(id), n);
+    let raw = JSON.parse(localStorage.getItem(CART_KEY) || 'null');
+    if (!raw) {
+      // A cart saved before 250 g packs counted half-kilos: carry it over once.
+      const old = JSON.parse(localStorage.getItem(OLD_CART_KEY) || '{}');
+      raw = Object.fromEntries(Object.entries(old).map(([id, units]) => [id, Number(units) * 500]));
+      localStorage.removeItem(OLD_CART_KEY);
+    }
+    for (const [id, grams] of Object.entries(raw)) {
+      const g = Number(grams);
+      if (/^\d+$/.test(id) && validGrams(g)) state.cart.set(Number(id), g);
     }
   } catch {
     localStorage.removeItem(CART_KEY);
@@ -63,23 +83,35 @@ function rememberOrder(order, token) {
 }
 
 // ---------------- Cart operations ----------------
-function setUnits(productId, units) {
+const cartGrams = () => [...state.cart.values()].reduce((sum, g) => sum + g, 0);
+/** Grams this product can still go up to without the whole cart passing the online limit. */
+const roomFor = (productId) => maxGrams() - (cartGrams() - (state.cart.get(productId) || 0));
+
+function setGrams(productId, grams) {
   const product = state.byId.get(productId);
-  if (units <= 0) state.cart.delete(productId);
-  else if (product && (product.isAvailable || state.cart.has(productId))) state.cart.set(productId, Math.min(units, MAX_UNITS));
+  if (grams <= 0) state.cart.delete(productId);
+  else if (product && (product.isAvailable || state.cart.has(productId))) {
+    const room = roomFor(productId);
+    if (grams > room) {
+      grams = Math.floor(room / STEP) * STEP;
+      toast(`Online orders are up to ${formatKg(maxGrams() / 1000)}. For more, ask for a bulk order.`, 'error', 6000);
+    }
+    if (grams >= STEP) state.cart.set(productId, grams);
+    else if (!state.cart.has(productId)) return;
+  }
   state.idempotencyKey = null; // cart changed: this is a new checkout attempt
   saveCart();
   updateCard(productId);
   renderCart();
 }
 
-function addToCart(productId, units = 1) {
+function addToCart(productId, grams = STEP) {
   const product = state.byId.get(productId);
   if (!product?.isAvailable) {
     toast(`${product?.name || 'This item'} is sold out today.`, 'error');
     return;
   }
-  setUnits(productId, (state.cart.get(productId) || 0) + units);
+  setGrams(productId, (state.cart.get(productId) || 0) + grams);
   const btn = $('#cart-open');
   btn.classList.remove('bump');
   void btn.offsetWidth; // restart the animation
@@ -88,10 +120,10 @@ function addToCart(productId, units = 1) {
 
 function cartLines() {
   const lines = [];
-  for (const [productId, units] of state.cart) {
+  for (const [productId, grams] of state.cart) {
     const product = state.byId.get(productId);
     if (!product) continue;
-    lines.push({ product, units, kg: units / 2, lineTotal: (product.pricePerKg * units) / 2 });
+    lines.push({ product, grams, kg: grams / 1000, lineTotal: priceFor(product, grams) });
   }
   return lines;
 }
@@ -100,14 +132,14 @@ function totals() {
   const lines = cartLines();
   const subtotal = lines.reduce((s, l) => s + l.lineTotal, 0);
   const deliveryFee = lines.length ? state.config.deliveryFee : 0;
-  return { lines, subtotal, deliveryFee, total: subtotal + deliveryFee, units: lines.reduce((s, l) => s + l.units, 0) };
+  return { lines, subtotal, deliveryFee, total: subtotal + deliveryFee, grams: lines.reduce((s, l) => s + l.grams, 0) };
 }
 
 // ---------------- Catalogue ----------------
-function stepper(productId, units, { small = false, context = 'card' } = {}) {
+function stepper(productId, grams, { small = false, context = 'card' } = {}) {
   const product = state.byId.get(productId);
-  const atMin = units <= 1;
-  const minusLabel = atMin && context === 'card' ? `Remove ${product.name} from cart` : `Remove 0.5 kg of ${product.name}`;
+  const atMin = grams <= STEP;
+  const minusLabel = atMin && context === 'card' ? `Remove ${product.name} from cart` : `Remove 250 g of ${product.name}`;
   return el(
     'div',
     { class: `stepper${small ? ' stepper--sm' : ''}`, role: 'group', 'aria-label': `Quantity of ${product.name}` },
@@ -115,16 +147,16 @@ function stepper(productId, units, { small = false, context = 'card' } = {}) {
       type: 'button',
       'aria-label': minusLabel,
       disabled: context === 'cart' && atMin,
-      onclick: () => setUnits(productId, units - 1),
+      onclick: () => setGrams(productId, grams - STEP),
       dataset: { step: 'minus' },
       text: '−',
     }),
-    el('output', { 'aria-live': 'polite' }, formatKg(units / 2)),
+    el('output', { 'aria-live': 'polite' }, formatKg(grams / 1000)),
     el('button', {
       type: 'button',
-      'aria-label': `Add 0.5 kg of ${product.name}`,
-      disabled: units >= MAX_UNITS || !product.isAvailable,
-      onclick: () => setUnits(productId, units + 1),
+      'aria-label': `Add 250 g of ${product.name}`,
+      disabled: grams + STEP > roomFor(productId) || !product.isAvailable,
+      onclick: () => setGrams(productId, grams + STEP),
       dataset: { step: 'plus' },
       text: '+',
     }),
@@ -139,6 +171,7 @@ function productImage(product, className = '') {
 function buildCard(product) {
   const action = el('div', { class: 'product__action' });
   const line = el('p', { class: 'product__line', 'aria-live': 'polite' });
+  const price = el('p', { class: 'product__price', 'aria-live': 'polite' });
   const root = el(
     'li',
     { class: `product${product.isAvailable ? '' : ' is-soldout'}` },
@@ -155,14 +188,14 @@ function buildCard(product) {
         'div',
         { class: 'product__top' },
         el('h3', { class: 'product__name' }, product.name),
-        el('p', { class: 'product__price' }, formatINR(product.pricePerKg), el('small', {}, ' /kg')),
+        price,
       ),
       product.description ? el('p', { class: 'product__desc' }, product.description) : null,
       action,
       line,
     ),
   );
-  state.cards.set(product.id, { root, action, line });
+  state.cards.set(product.id, { root, action, line, price });
   updateCard(product.id);
   return root;
 }
@@ -171,32 +204,52 @@ function updateCard(productId) {
   const card = state.cards.get(productId);
   const product = state.byId.get(productId);
   if (!card || !product) return;
-  const units = state.cart.get(productId) || 0;
+  const grams = state.cart.get(productId) || 0;
+  const pick = state.pick.get(productId) || DEFAULT_PICK;
   const hadFocus = card.action.contains(document.activeElement) ? document.activeElement.dataset.step || 'add' : null;
+
+  // The price follows the weight: the pack chosen on the card, or what is in the cart.
+  const shown = grams || pick;
+  card.price.replaceChildren(formatINR(priceFor(product, shown)), el('small', {}, ` for ${formatKg(shown / 1000)}`));
 
   if (!product.isAvailable) {
     card.action.replaceChildren(el('p', { class: 'product__line' }, 'Sold out today. Back soon.'));
-  } else if (units === 0) {
-    // The usual amounts as one tap each; the stepper takes over once it is in the cart.
+  } else if (grams === 0) {
+    // Choose a pack (each shows its price), then add it; the stepper takes over once it is in the cart.
     card.action.replaceChildren(
       el(
         'div',
-        { class: 'weights', role: 'group', 'aria-label': `Add ${product.name}` },
-        QUICK_UNITS.map((u, i) =>
-          el('button', {
-            type: 'button',
-            onclick: () => addToCart(productId, u),
-            'aria-label': `Add ${formatKg(u / 2)} of ${product.name}, ${formatINR((product.pricePerKg * u) / 2)}`,
-            dataset: { step: i === 0 ? 'add' : `add-${u}` },
-            text: formatKg(u / 2),
-          }),
+        { class: 'weights', role: 'group', 'aria-label': `Choose a weight of ${product.name}` },
+        WEIGHTS.map((g) =>
+          el(
+            'button',
+            {
+              type: 'button',
+              'aria-pressed': String(g === pick),
+              onclick: () => {
+                state.pick.set(productId, g);
+                updateCard(productId);
+              },
+              'aria-label': `${formatKg(g / 1000)}, ${formatINR(priceFor(product, g))}`,
+              dataset: { step: `w-${g}` },
+            },
+            el('span', { class: 'weights__kg' }, formatKg(g / 1000)),
+            el('span', { class: 'weights__price' }, formatINR(priceFor(product, g))),
+          ),
         ),
       ),
+      el('button', {
+        type: 'button',
+        class: 'btn btn--primary btn--block product__add',
+        onclick: () => addToCart(productId, pick),
+        dataset: { step: 'add' },
+        text: `Add ${formatKg(pick / 1000)}`,
+      }),
     );
   } else {
-    card.action.replaceChildren(stepper(productId, units));
+    card.action.replaceChildren(stepper(productId, grams));
   }
-  card.line.textContent = units ? `${formatINR((product.pricePerKg * units) / 2)} for ${formatKg(units / 2)}` : '';
+  card.line.textContent = grams ? `${formatKg(grams / 1000)} in cart.${grams >= 1000 ? ` ${formatINR(product.pricePerKg)}/kg above 1 kg.` : ''}` : '';
 
   // Keep keyboard focus on the matching control after re-rendering.
   if (hadFocus) {
@@ -300,7 +353,7 @@ function renderScale(kg, total) {
     void bar.offsetWidth;
     bar.classList.add('is-arriving');
   }
-  const weight = `${kg.toLocaleString('en-IN', { minimumFractionDigits: 1, maximumFractionDigits: 1 })} kg`;
+  const weight = `${kg.toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })} kg`;
   const amount = formatINR(total);
   if (weight + amount === lastScale) return;
   lastScale = weight + amount;
@@ -310,12 +363,12 @@ function renderScale(kg, total) {
 }
 
 // ---------------- Order again ----------------
-function lastOrderUnits() {
+function lastOrderGrams() {
   try {
     const raw = JSON.parse(localStorage.getItem(LAST_ORDER_KEY) || '{}');
     return Object.entries(raw)
-      .map(([id, u]) => [Number(id), Number(u)])
-      .filter(([id, u]) => Number.isInteger(id) && Number.isInteger(u) && u >= 1 && u <= MAX_UNITS);
+      .map(([id, g]) => [Number(id), Number(g)])
+      .filter(([id, g]) => Number.isInteger(id) && validGrams(g));
   } catch {
     return [];
   }
@@ -323,12 +376,12 @@ function lastOrderUnits() {
 function renderReorder() {
   const host = $('#reorder');
   // Only items still on the counter today, and only when the cart is empty.
-  const lines = lastOrderUnits().filter(([id]) => state.byId.get(id)?.isAvailable);
+  const lines = lastOrderGrams().filter(([id]) => state.byId.get(id)?.isAvailable);
   if (!lines.length || state.cart.size) {
     host.hidden = true;
     return;
   }
-  const summary = lines.map(([id, u]) => `${state.byId.get(id).name} ${formatKg(u / 2)}`).join(', ');
+  const summary = lines.map(([id, g]) => `${state.byId.get(id).name} ${formatKg(g / 1000)}`).join(', ');
   host.className = 'reorder';
   host.replaceChildren(
     el('p', { class: 'reorder__title' }, 'Order again'),
@@ -338,7 +391,7 @@ function renderReorder() {
       class: 'btn btn--primary btn--sm',
       text: 'Add to cart',
       onclick: () => {
-        for (const [id, u] of lines) setUnits(id, u);
+        for (const [id, g] of lines) setGrams(id, g);
         renderReorder();
         toast('Your last order is in the cart.', 'success');
       },
@@ -377,15 +430,16 @@ function storeDetails(values) {
 
 // ---------------- Cart drawer ----------------
 function renderCart() {
-  const { lines, subtotal, deliveryFee, total, units } = totals();
+  const { lines, subtotal, deliveryFee, total, grams } = totals();
   $('#cart-count').textContent = String(lines.length);
   $('#cart-open').setAttribute('aria-label', `Open cart, ${lines.length} item${lines.length === 1 ? '' : 's'}`);
   $('#cart-subtotal').textContent = formatINR(subtotal);
   $('#cart-delivery').textContent = deliveryFee ? formatINR(deliveryFee) : 'Free';
   $('#cart-total').textContent = formatINR(total);
   applyPayLimit(total);
-  const empty = units === 0;
-  renderScale(units / 2, total);
+  const empty = grams === 0;
+  renderScale(grams / 1000, total);
+  renderBulkNote($('#cart-bulk'), grams >= maxGrams());
   if (state.loaded) renderReorder();
   const onlineOnly = state.config.paymentMethods.length === 1 && state.config.paymentMethods[0] === 'online';
   $('#place-order').textContent = onlineOnly && total ? `Pay ${formatINR(total)}` : 'Place order';
@@ -395,7 +449,7 @@ function renderCart() {
   $('#cart-checkout').disabled = empty || hasSoldOut;
 
   $('#cart-lines').replaceChildren(
-    ...lines.map(({ product, units: u, lineTotal }) =>
+    ...lines.map(({ product, grams: g, lineTotal }) =>
       el(
         'li',
         { class: `cart-line${product.isAvailable ? '' : ' is-soldout'}` },
@@ -406,13 +460,13 @@ function renderCart() {
           'div',
           {},
           el('div', { class: 'cart-line__top' }, el('span', { class: 'cart-line__name' }, product.name), el('span', { class: 'cart-line__total' }, formatINR(lineTotal))),
-          el('p', { class: 'cart-line__unit' }, `${formatINR(product.pricePerKg)} per kg`),
+          el('p', { class: 'cart-line__unit' }, g <= 1000 ? `${formatKg(g / 1000)} pack price` : `${formatINR(product.pricePerKg)} per kg`),
           product.isAvailable ? null : el('p', { class: 'cart-line__warn' }, 'Sold out today. Remove it to check out.'),
           el(
             'div',
             { class: 'cart-line__controls' },
-            stepper(product.id, u, { small: true, context: 'cart' }),
-            el('button', { type: 'button', class: 'link-btn', onclick: () => setUnits(product.id, 0), 'aria-label': `Remove ${product.name}`, text: 'Remove' }),
+            stepper(product.id, g, { small: true, context: 'cart' }),
+            el('button', { type: 'button', class: 'link-btn', onclick: () => setGrams(product.id, 0), 'aria-label': `Remove ${product.name}`, text: 'Remove' }),
           ),
         ),
       ),
@@ -524,17 +578,16 @@ function renderLocate() {
   box.classList.toggle('is-set', Boolean(loc));
   $('#locate-btn').textContent = loc ? 'Move the pin' : 'Pin your door on the map';
   const row = box.querySelector('.locate__row');
-  row.replaceChildren(
-    $('#locate-btn'),
-    loc
-      ? el('button', {
-          type: 'button',
-          class: 'link-btn',
-          text: 'Remove',
-          onclick: () => setLocation(null, zonesInUse() ? 'Pin removed. Pin your door again to place the order.' : 'Pin removed. The rider will use your address.'),
-        })
-      : null,
-  );
+  // replaceChildren would print a null as the text "null": add the Remove link only when there is a pin.
+  const remove = loc
+    ? el('button', {
+        type: 'button',
+        class: 'link-btn',
+        text: 'Remove',
+        onclick: () => setLocation(null, zonesInUse() ? 'Pin removed. Pin your door again to place the order.' : 'Pin removed. The rider will use your address.'),
+      })
+    : null;
+  row.replaceChildren(...[$('#locate-btn'), remove].filter(Boolean));
   const outside = loc && zonesInUse() && !delivers(loc);
   box.classList.toggle('is-outside', Boolean(outside));
   $('#c-location-error').textContent = outside ? notServedMessage() : '';
@@ -576,7 +629,7 @@ function validateForm(v) {
   }
   if (v.landmark.length > 100) errors.landmark = 'Landmark must be at most 100 characters.';
   if (v.pincode && !/^[1-9]\d{5}$/.test(v.pincode)) errors.pincode = 'PIN code must be 6 digits.';
-  if (v.notes.length > 200) errors.notes = 'Note must be at most 200 characters.';
+  if (v.notes.length > 300) errors.notes = 'Special instructions must be at most 300 characters.';
   if (!state.config.paymentMethods.includes(v.paymentMethod)) errors.paymentMethod = 'Choose a payment method.';
   return errors;
 }
@@ -706,7 +759,7 @@ async function submitOrder(event) {
   alertBox.hidden = true;
   const values = readForm();
   const errors = validateForm(values);
-  if (errors.landmark || errors.pincode || errors.notes) $('#more-fields').open = true;
+  if (errors.landmark || errors.pincode) $('#more-fields').open = true;
   const first = showFieldErrors(form, errors, 'c-');
   if (first) {
     // The pin's field is hidden: send keyboard and screen-reader users to its button.
@@ -793,6 +846,81 @@ async function submitOrder(event) {
       alertBox.scrollIntoView({ block: 'nearest' });
     }
   });
+}
+
+// ---------------- Bulk orders ----------------
+/** Call and WhatsApp links for orders above the online limit; WhatsApp opens with a ready message. */
+function bulkLinks() {
+  const phone = state.config.bulkOrderPhone;
+  if (!phone) return null;
+  const digits = phone.replace(/\D/g, '');
+  const intl = digits.length === 10 ? `91${digits}` : digits;
+  const pretty = digits.length === 10 ? `+91 ${digits.slice(0, 5)} ${digits.slice(5)}` : phone;
+  const message = `Hi Chickit, I'd like to place a bulk order (more than ${state.config.maxOrderKg || 10} kg).`;
+  return el(
+    'div',
+    { class: 'bulk__actions' },
+    el('a', { class: 'btn btn--primary btn--sm', href: telHref(`+${intl}`) }, `Call ${pretty}`),
+    el('a', { class: 'btn btn--outline btn--sm', href: whatsappHref(intl, message), target: '_blank', rel: 'noopener' }, 'WhatsApp us'),
+  );
+}
+
+function renderBulkSection() {
+  const host = $('#bulk');
+  const links = bulkLinks();
+  host.hidden = !links;
+  if (!links) return;
+  const kg = state.config.maxOrderKg || 10;
+  host.replaceChildren(
+    el(
+      'div',
+      { class: 'wrap bulk__inner' },
+      el(
+        'div',
+        { class: 'bulk__copy' },
+        el('p', { class: 'eyebrow' }, 'Bulk orders'),
+        el('h2', { class: 'bulk__title', id: 'bulk-title' }, `More than ${kg} kg?`),
+        el('p', { class: 'bulk__lede' }, 'Parties, functions, caterers and restaurants: tell us the cuts and the date, and we will quote and cut it fresh for you.'),
+      ),
+      links,
+    ),
+  );
+}
+
+/** Shown in the cart once it reaches the online limit. */
+function renderBulkNote(host, show) {
+  const links = show && bulkLinks();
+  host.hidden = !links;
+  if (!links) return;
+  host.replaceChildren(
+    el('p', { class: 'cart-bulk__title' }, `Online orders are up to ${formatKg(maxGrams() / 1000)}`),
+    el('p', {}, 'Need more? Ask us for a bulk order.'),
+    links,
+  );
+}
+
+// ---------------- Special instructions ----------------
+const QUICK_INSTRUCTIONS = ['Small pieces', 'Big pieces', 'Skinless', 'With skin', 'Wash well', 'Pack each cut separately'];
+function setupInstructions() {
+  const input = $('#c-notes');
+  $('#notes-quick').replaceChildren(
+    ...QUICK_INSTRUCTIONS.map((text) =>
+      el('button', {
+        type: 'button',
+        class: 'chip',
+        text,
+        onclick: () => {
+          const current = input.value.trim();
+          if (current.toLowerCase().includes(text.toLowerCase())) return;
+          const next = current ? `${current.replace(/[.,;]\s*$/, '')}, ${text.toLowerCase()}` : text;
+          if (next.length > 300) return;
+          input.value = next;
+          input.dispatchEvent(new Event('input', { bubbles: true }));
+          input.focus();
+        },
+      }),
+    ),
+  );
 }
 
 // ---------------- Active order banner ----------------
@@ -912,6 +1040,8 @@ async function initStore() {
     /* defaults are fine */
   }
   applyPaymentMethods();
+  renderBulkSection();
+  setupInstructions();
   renderLocate(); // the pin is required once the shop delivers by zone
   restoreDetails();
   const fee = state.config.deliveryFee;

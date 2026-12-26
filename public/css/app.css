@@ -309,16 +309,44 @@ p { margin: 0; }
 .product__line:empty { display: none; }
 .product.is-soldout .product__name, .product.is-soldout .product__price { color: var(--ink-soft); }
 
-/* One tap for the usual amounts */
-.weights { display: flex; gap: 0.4rem; }
+/* Pack picker: each weight shows its own price; the chosen one is filled in ink */
+.weights { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); border: 1.5px solid var(--ink); border-radius: 6px; overflow: hidden; background: var(--paper-bright); }
 .weights button {
-  flex: 1; min-height: 44px; padding: 0 0.3rem;
-  border: 1.5px solid var(--ink); border-radius: 6px; background: var(--paper-bright); color: var(--ink);
-  font-weight: 700; font-size: 0.95rem; font-variant-numeric: tabular-nums; white-space: nowrap;
-  transition: background-color 0.15s, color 0.15s;
+  display: grid; justify-items: center; align-content: center; gap: 0.05rem;
+  min-height: 48px; padding: 0.3rem 0.15rem; border: 0; border-left: 1px solid var(--rule); background: transparent; color: var(--ink);
+  font-variant-numeric: tabular-nums; white-space: nowrap; transition: background-color 0.15s, color 0.15s;
 }
-.weights button:hover { background: var(--ink); color: #fff; }
-.weights button:disabled { border-color: var(--rule); color: var(--ink-soft); background: transparent; cursor: not-allowed; }
+.weights button:first-child { border-left: 0; }
+.weights__kg { font-weight: 700; font-size: 0.86rem; line-height: 1.1; }
+.weights__price { font-size: 0.76rem; color: var(--ink-soft); line-height: 1.1; }
+.weights button:hover { background: var(--surface); }
+.weights button[aria-pressed='true'] { background: var(--ink); color: var(--paper); }
+.weights button[aria-pressed='true'] .weights__price { color: var(--paper); opacity: 0.85; }
+.weights button:focus-visible { position: relative; z-index: 1; }
+.product__add { margin-top: 0.5rem; min-height: 44px; }
+
+/* Bulk orders: a band of its own under the counter, not another card */
+.bulk { background: var(--lemon); color: var(--ink); padding: 2.75rem 0; border-top: 1px solid var(--rule); }
+.bulk__inner { display: grid; gap: 1.25rem; }
+.bulk .eyebrow { color: var(--ink-soft); }
+.bulk__title { font-size: var(--step-3); font-stretch: 75%; letter-spacing: -0.03em; margin: 0.4rem 0 0.6rem; }
+.bulk__lede { max-width: 46ch; color: var(--ink-soft); }
+.bulk__actions { display: flex; flex-wrap: wrap; gap: 0.6rem; }
+.bulk .btn--outline { color: var(--ink); border-color: var(--ink); background: transparent; }
+.bulk .btn--outline:hover { background: var(--ink); color: var(--paper); }
+@media (min-width: 900px) {
+  .bulk__inner { grid-template-columns: 1fr auto; align-items: end; column-gap: 3rem; }
+}
+.cart-bulk { margin-top: 1rem; padding: 1rem; border: 1.5px solid var(--ink); border-radius: var(--radius); background: var(--paper-bright); display: grid; gap: 0.5rem; }
+.cart-bulk__title { font-weight: 700; }
+
+/* Special instructions: common requests one tap away, free text for the rest */
+.instructions__quick { display: flex; flex-wrap: wrap; gap: 0.4rem; }
+.instructions__quick .chip {
+  min-height: 36px; margin: 0; padding: 0.25rem 0.7rem; font-size: 0.86rem; font-weight: 600;
+  border: 1.5px solid var(--rule); border-radius: var(--radius); background: var(--paper-bright); color: var(--ink);
+}
+.instructions__quick .chip:hover { border-color: var(--ink); }
 
 @media (min-width: 760px) {
   .product-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); column-gap: 2.75rem; }

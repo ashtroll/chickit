@@ -34,6 +34,7 @@ const {
   validateTripPickup,
 } = require('../lib/validation');
 const { TRIP_MAX_RANGE } = require('../services/zones');
+const { MAX_ORDER_GRAMS } = require('../lib/pricing');
 const { productImageUpload } = require('../middleware/upload');
 const { storeUploadedImage } = require('../services/images');
 const { ROLES } = require('../services/sessions');
@@ -117,6 +118,8 @@ function createApiRouter({ config, services, auth }) {
         businessName: config.shopName,
         deliveryFee: config.deliveryFeeRupees,
         shopPhone: config.shopPhone,
+        bulkOrderPhone: config.bulkOrderPhone,
+        maxOrderKg: MAX_ORDER_GRAMS / 1000,
         otpRequired: config.otpRequired,
         otpFor: config.otpFor,
         otpChannel: config.otpChannel,
@@ -142,7 +145,7 @@ function createApiRouter({ config, services, auth }) {
     orderLimiter,
     handle(async (req, res) => {
       const idempotencyKey = validateIdempotencyKey(req.get('idempotency-key'));
-      const input = validateOrderInput(req.body, { paymentMethods: config.paymentMethods });
+      const input = validateOrderInput(req.body, { paymentMethods: config.paymentMethods, bulkOrderPhone: config.bulkOrderPhone });
       const phoneVerified = otp.isVerified(req.body.phoneVerificationToken, input.phone);
       // A retry of an order that was already created is answered from the
       // original even if the verification has expired in the meantime.

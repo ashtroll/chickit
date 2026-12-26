@@ -39,6 +39,8 @@ function loadConfig(env = process.env) {
       .filter(Boolean),
     deliveryFeeRupees: intFromEnv(env, 'DELIVERY_FEE', 0, { min: 0, max: 1000 }),
     shopPhone: (env.SHOP_PHONE || '').trim(),
+    // Shown to customers who want more than the online order limit (10 kg).
+    bulkOrderPhone: (env.BULK_ORDER_PHONE ?? '7668837082').trim(),
     // Printed on receipts. FSSAI rules require food businesses to print their
     // licence/registration number on bills; GSTIN only if GST-registered.
     shopName: (env.SHOP_NAME || 'Chickit').trim(),
@@ -123,6 +125,9 @@ function loadConfig(env = process.env) {
   }
   if (config.shopPhone && !/^[0-9+\- ]{6,20}$/.test(config.shopPhone)) {
     problems.push('SHOP_PHONE may only contain digits, spaces, + and -');
+  }
+  if (config.bulkOrderPhone && !/^[0-9+\- ]{6,20}$/.test(config.bulkOrderPhone)) {
+    problems.push('BULK_ORDER_PHONE may only contain digits, spaces, + and -');
   }
   if (!config.shopName || config.shopName.length > 60) problems.push('SHOP_NAME must be 1-60 characters');
   if (config.shopAddress.length > 200) problems.push('SHOP_ADDRESS must be at most 200 characters');

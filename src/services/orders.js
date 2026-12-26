@@ -16,6 +16,7 @@ const { badRequest, notFound, conflict } = require('../lib/errors');
 const { canTransition, ACTIVE, TERMINAL, CUSTOMER_STAGE } = require('../lib/orderStatus');
 const { istDayBounds, parseIstDate, DAY_MS } = require('../lib/time');
 const { ATTEMPT_REASONS, MAX_CODE_ATTEMPTS, newDeliveryCode } = require('../lib/delivery');
+const { linePricePaise } = require('../lib/pricing');
 
 const ORDER_NUMBER_ALPHABET = 'ABCDEFGHJKMNPQRSTUVWXYZ23456789';
 
@@ -61,7 +62,9 @@ function createOrderService(db, config, logger, customers, payments, zones) {
   const stmt = {
     byIdempotencyKey: db.prepare('SELECT id, request_fingerprint FROM orders WHERE idempotency_key = ?'),
     orderNumberExists: db.prepare('SELECT 1 FROM orders WHERE order_number = ?'),
-    product: db.prepare('SELECT id, name, category, price_per_kg_paise, is_available FROM products WHERE id = ?'),
+    product: db.prepare(
+      'SELECT id, name, category, price_per_kg_paise, price_250g_paise, price_500g_paise, price_750g_paise, is_available FROM products WHERE id = ?',
+    ),
     insertOrder: db.prepare(`
       INSERT INTO orders (order_number, tracking_salt, idempotency_key, request_fingerprint, customer_name, phone,
                           address, landmark, pincode, notes, payment_method, status, subtotal_paise,
@@ -74,7 +77,7 @@ function createOrderService(db, config, logger, customers, payments, zones) {
               CASE WHEN @paymentStatus = 'not_required' THEN (SELECT COALESCE(MAX(board_seq), 0) + 1 FROM orders) END,
               @deliveryCode, @lat, @lng, @accuracy, @zoneId)`),
     insertItem: db.prepare(`
-      INSERT INTO order_items (order_id, product_id, product_name, category, price_per_kg_paise, quantity_half_kg,
+      INSERT INTO order_items (order_id, product_id, product_name, category, price_per_kg_paise, quantity_grams,
                                line_total_paise)
       VALUES (?, ?, ?, ?, ?, ?, ?)`),
     insertHistory: db.prepare(`
@@ -162,14 +165,14 @@ function createOrderService(db, config, logger, customers, payments, zones) {
     name: item.product_name,
     category: item.category,
     pricePerKg: rupees(item.price_per_kg_paise),
-    quantityKg: item.quantity_half_kg / 2,
+    quantityKg: item.quantity_grams / 1000,
     lineTotal: rupees(item.line_total_paise),
   });
 
   /** Customer view of a line item: no product id or category. */
   const customerItemDto = (item) => ({
     name: item.product_name,
-    quantityKg: item.quantity_half_kg / 2,
+    quantityKg: item.quantity_grams / 1000,
     pricePerKg: rupees(item.price_per_kg_paise),
     lineTotal: rupees(item.line_total_paise),
   });
@@ -300,15 +303,11 @@ function createOrderService(db, config, logger, customers, payments, zones) {
     const lines = [];
     const unavailable = [];
     const missing = [];
-    for (const { productId, halfUnits } of input.items) {
+    for (const { productId, grams } of input.items) {
       const product = stmt.product.get(productId);
       if (!product) missing.push(productId);
       else if (product.is_available !== 1) unavailable.push({ productId, name: product.name });
-      else {
-        // price is whole rupees (even paise), so half-kg multiples stay integral
-        const lineTotal = (product.price_per_kg_paise * halfUnits) / 2;
-        lines.push({ product, halfUnits, lineTotal });
-      }
+      else lines.push({ product, grams, lineTotal: linePricePaise(product, grams) });
     }
     if (missing.length) {
       throw badRequest('Some products in your cart no longer exist. Please review your cart.', { missingProductIds: missing });
@@ -365,7 +364,7 @@ function createOrderService(db, config, logger, customers, payments, zones) {
     });
     const orderId = Number(info.lastInsertRowid);
     for (const l of lines) {
-      stmt.insertItem.run(orderId, l.product.id, l.product.name, l.product.category, l.product.price_per_kg_paise, l.halfUnits, l.lineTotal);
+      stmt.insertItem.run(orderId, l.product.id, l.product.name, l.product.category, l.product.price_per_kg_paise, l.grams, l.lineTotal);
     }
     stmt.insertHistory.run(orderId, null, 'placed', '', 'customer', null, null, now);
     return { id: orderId, replayed: false };

@@ -2,7 +2,8 @@
 // Unit tests for pure helpers: validation, image signatures, config.
 const { test } = require('node:test');
 const assert = require('node:assert/strict');
-const { normalizeIndianMobile, kgToHalfUnits, parseId, cleanText } = require('../src/lib/validation');
+const { normalizeIndianMobile, kgToGrams, parseId, cleanText } = require('../src/lib/validation');
+const { linePricePaise, suggestedPricesPaise } = require('../src/lib/pricing');
 const { detectImageType, safeUploadPath } = require('../src/services/images');
 const { loadConfig } = require('../src/config');
 
@@ -15,11 +16,12 @@ test('Indian mobile normalisation', () => {
   assert.equal(normalizeIndianMobile(9876543210), null);
 });
 
-test('kg to half-kg units', () => {
-  assert.equal(kgToHalfUnits(0.5), 1);
-  assert.equal(kgToHalfUnits('2.5'), 5);
-  assert.equal(kgToHalfUnits(20), 40);
-  for (const bad of [0, -0.5, 0.3, 20.5, '', ' ', 'x', NaN, true, [1]]) assert.equal(kgToHalfUnits(bad), null, String(bad));
+test('kg to grams in 250 g steps', () => {
+  assert.equal(kgToGrams(0.25), 250);
+  assert.equal(kgToGrams(0.75), 750);
+  assert.equal(kgToGrams('2.5'), 2500);
+  assert.equal(kgToGrams(10), 10000);
+  for (const bad of [0, -0.25, 0.3, 0.1, 10.25, 20, '', ' ', 'x', NaN, true, [1]]) assert.equal(kgToGrams(bad), null, String(bad));
 });
 
 test('id parsing and text cleaning', () => {
@@ -69,4 +71,16 @@ test('request log never contains tracking tokens, whatever the path casing', asy
   }
   assert.equal(lines.length, 3);
   assert.ok(lines.every((l) => !l.includes('secretsig') && l.includes('/api/orders/:token')));
+});
+
+test('set prices up to 1 kg, then the 1 kg rate per kg', () => {
+  const row = { price_per_kg_paise: 26000, price_250g_paise: 7000, price_500g_paise: 13500, price_750g_paise: 20000 };
+  assert.equal(linePricePaise(row, 250), 7000);
+  assert.equal(linePricePaise(row, 500), 13500);
+  assert.equal(linePricePaise(row, 750), 20000);
+  assert.equal(linePricePaise(row, 1000), 26000);
+  assert.equal(linePricePaise(row, 1250), 32500);
+  assert.equal(linePricePaise(row, 2500), 65000);
+  assert.deepEqual(suggestedPricesPaise(26000), { price250gPaise: 6500, price500gPaise: 13000, price750gPaise: 19500 });
+  assert.deepEqual(suggestedPricesPaise(300), { price250gPaise: 100, price500gPaise: 200, price750gPaise: 200 });
 });

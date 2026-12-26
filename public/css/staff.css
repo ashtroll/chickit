@@ -318,3 +318,11 @@
 .swatch:has(input:focus-visible) { outline: 3px solid var(--ink); outline-offset: 4px; }
 .data-table--zones { min-width: 640px; }
 .data-table--zones tr.is-off th, .data-table--zones tr.is-off td { opacity: 0.6; }
+
+/* Product prices: one box per pack up to 1 kg */
+.price-grid { border: 0; padding: 0; margin: 0; min-width: 0; }
+.price-grid legend { font-weight: 700; padding: 0; margin-bottom: 0.35rem; }
+.price-grid__row { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 0.5rem; }
+.price-grid__cell { display: grid; gap: 0.3rem; align-content: start; min-width: 0; }
+.price-grid__cell label { font-size: 0.85rem; font-weight: 700; }
+.price-grid .link-btn { justify-self: start; }

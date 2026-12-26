@@ -76,7 +76,10 @@
         </div>
         <div id="product-status" class="status-region" role="status" aria-live="polite"></div>
         <ul class="product-grid" id="product-grid" aria-label="Products"></ul>
-      </section>    </main>
+      </section>
+
+      <section class="bulk" id="bulk" aria-labelledby="bulk-title" hidden></section>
+    </main>
 
     <footer class="site-footer">
       <div class="wrap site-footer__inner">
@@ -117,6 +120,7 @@
 
       <div class="drawer__body" id="cart-step">
         <ul class="cart-lines" id="cart-lines"></ul>
+        <div class="cart-bulk" id="cart-bulk" role="status" hidden></div>
         <div class="cart-empty" id="cart-empty" hidden>
           <p class="cart-empty__title">Your cart is empty</p>
           <p>Add a cut from today's counter to get started.</p>
@@ -156,7 +160,7 @@
           <p class="field__error" id="c-location-error"></p>
         </div>
         <details class="more-fields" id="more-fields">
-          <summary>Add landmark, PIN code or a note</summary>
+          <summary>Add landmark or PIN code</summary>
           <div class="more-fields__body">
             <div class="field-row">
               <div class="field">
@@ -170,13 +174,16 @@
                 <p class="field__error" id="c-pincode-error"></p>
               </div>
             </div>
-            <div class="field">
-              <label for="c-notes">Note for the butcher</label>
-              <input id="c-notes" name="notes" maxlength="200" placeholder="e.g. small pieces, keep skin on" aria-describedby="c-notes-error">
-              <p class="field__error" id="c-notes-error"></p>
-            </div>
           </div>
-        </details>        <fieldset class="field pay-options">
+        </details>
+        <div class="field instructions">
+          <label for="c-notes">Special instructions <span class="optional">(optional)</span></label>
+          <div class="instructions__quick" id="notes-quick" role="group" aria-label="Add a common instruction"></div>
+          <textarea id="c-notes" name="notes" rows="2" maxlength="300" placeholder="How should we cut and pack it? e.g. medium curry-cut pieces, remove skin" aria-describedby="c-notes-hint c-notes-error"></textarea>
+          <p class="field__hint" id="c-notes-hint">The butcher reads this before cutting your order.</p>
+          <p class="field__error" id="c-notes-error"></p>
+        </div>
+        <fieldset class="field pay-options">
           <legend>Payment</legend>
           <label class="pay-option" data-method="online"><input type="radio" name="paymentMethod" value="online" checked><span><strong>Pay online</strong><small>UPI, card or netbanking on the next screen, secured by Razorpay.</small></span></label>
           <label class="pay-option" data-method="cod"><input type="radio" name="paymentMethod" value="cod"><span><strong>Cash on delivery</strong><small>Pay the rider in cash.</small></span></label>

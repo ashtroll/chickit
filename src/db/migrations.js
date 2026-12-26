@@ -4,8 +4,8 @@
  * deployed; add a new one instead. Each migration runs inside a transaction
  * and is recorded in schema_migrations.
  *
- * Money is stored as integer paise and quantities as integer half-kilograms,
- * so no floating-point arithmetic ever touches an order total.
+ * Money is stored as integer paise and quantities as integer grams (250 g
+ * steps), so no floating-point arithmetic ever touches an order total.
  * Timestamps are UTC epoch milliseconds.
  */
 const MIGRATIONS = [
@@ -417,6 +417,43 @@ const MIGRATIONS = [
         PRIMARY KEY (rider_id, zone_id)
       ) WITHOUT ROWID;
       CREATE INDEX idx_rider_zones_zone ON rider_zones (zone_id);
+    `,
+  },
+  {
+    version: 10,
+    name: 'weights in 250 g steps and set prices up to 1 kg',
+    // Customers can now buy 250 g, 500 g and 750 g. The admin sets those three
+    // prices by hand (price_per_kg_paise stays the 1 kg price and the rate above
+    // 1 kg). Existing products start from their per-kg price, rounded to whole
+    // rupees. Order lines move from half-kilograms to grams; the table is
+    // rebuilt because SQLite cannot change a CHECK constraint in place.
+    foreignKeysOff: true,
+    sql: `
+      ALTER TABLE products ADD COLUMN price_250g_paise INTEGER NOT NULL DEFAULT 0;
+      ALTER TABLE products ADD COLUMN price_500g_paise INTEGER NOT NULL DEFAULT 0;
+      ALTER TABLE products ADD COLUMN price_750g_paise INTEGER NOT NULL DEFAULT 0;
+      UPDATE products SET
+        price_250g_paise = MAX(100, CAST(ROUND(price_per_kg_paise * 0.25 / 100.0) AS INTEGER) * 100),
+        price_500g_paise = MAX(100, CAST(ROUND(price_per_kg_paise * 0.50 / 100.0) AS INTEGER) * 100),
+        price_750g_paise = MAX(100, CAST(ROUND(price_per_kg_paise * 0.75 / 100.0) AS INTEGER) * 100);
+
+      CREATE TABLE order_items_new (
+        id                  INTEGER PRIMARY KEY,
+        order_id            INTEGER NOT NULL REFERENCES orders (id) ON DELETE CASCADE,
+        product_id          INTEGER REFERENCES products (id) ON DELETE SET NULL,
+        product_name        TEXT    NOT NULL,
+        category            TEXT    NOT NULL,
+        price_per_kg_paise  INTEGER NOT NULL CHECK (price_per_kg_paise > 0),
+        quantity_grams      INTEGER NOT NULL CHECK (quantity_grams BETWEEN 250 AND 20000 AND quantity_grams % 250 = 0),
+        line_total_paise    INTEGER NOT NULL CHECK (line_total_paise > 0)
+      );
+      INSERT INTO order_items_new (id, order_id, product_id, product_name, category, price_per_kg_paise, quantity_grams, line_total_paise)
+        SELECT id, order_id, product_id, product_name, category, price_per_kg_paise, quantity_half_kg * 500, line_total_paise
+          FROM order_items;
+      DROP TABLE order_items;
+      ALTER TABLE order_items_new RENAME TO order_items;
+      CREATE INDEX idx_order_items_order ON order_items (order_id);
+      CREATE INDEX idx_order_items_product ON order_items (product_id);
     `,
   },
 ];

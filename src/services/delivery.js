@@ -65,7 +65,7 @@ function createDeliveryService(db, config, logger, orders, riders, zones) {
     readyRows: db.prepare(`SELECT * FROM orders WHERE status = 'ready' AND ${VISIBLE} ORDER BY updated_at, id LIMIT 100`),
     mineRows: db.prepare("SELECT * FROM orders WHERE status = 'out_for_delivery' AND rider_id = ? ORDER BY picked_up_at, id"),
     itemsFor: db.prepare(
-      'SELECT order_id, product_name, quantity_half_kg FROM order_items WHERE order_id IN (SELECT value FROM json_each(?)) ORDER BY order_id, id',
+      'SELECT order_id, product_name, quantity_grams FROM order_items WHERE order_id IN (SELECT value FROM json_each(?)) ORDER BY order_id, id',
     ),
     pickup: db.prepare(`
       UPDATE orders SET status = 'out_for_delivery', rider_id = @riderId, trip_id = @tripId, picked_up_at = @now,
@@ -161,7 +161,7 @@ function createDeliveryService(db, config, logger, orders, riders, zones) {
     const items = new Map();
     for (const item of stmt.itemsFor.all(JSON.stringify(rows.map((r) => r.id)))) {
       if (!items.has(item.order_id)) items.set(item.order_id, []);
-      items.get(item.order_id).push({ name: item.product_name, quantityKg: item.quantity_half_kg / 2 });
+      items.get(item.order_id).push({ name: item.product_name, quantityKg: item.quantity_grams / 1000 });
     }
     return rows.map((row) => {
       const list = items.get(row.id) || [];

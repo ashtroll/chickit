@@ -338,7 +338,7 @@ function orderCard(order) {
       el('p', { class: 'pre-line order-card__addr' }, order.address),
       order.landmark ? el('p', {}, el('strong', {}, 'Landmark: '), order.landmark) : null,
       order.pincode ? el('p', {}, el('strong', {}, 'PIN: '), order.pincode) : null,
-      order.notes ? el('p', { class: 'order-card__note' }, el('strong', {}, 'Note: '), order.notes) : null,
+      order.notes ? el('p', { class: 'order-card__note' }, el('strong', {}, 'Special instructions: '), order.notes) : null,
     ),
     el(
       'table',
@@ -349,7 +349,7 @@ function orderCard(order) {
         'tbody',
         {},
         order.items.map((i) =>
-          el('tr', {}, el('td', {}, i.name), el('td', { class: 'qty' }, formatKg(i.quantityKg)), el('td', {}, `${formatINR(i.pricePerKg)}/kg`), el('td', {}, formatINR(i.lineTotal))),
+          el('tr', {}, el('td', {}, i.name), el('td', { class: 'qty' }, formatKg(i.quantityKg)), el('td', {}, i.quantityKg <= 1 ? 'Set price' : `${formatINR(i.pricePerKg)}/kg`), el('td', {}, formatINR(i.lineTotal))),
         ),
       ),
       el(

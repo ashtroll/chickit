@@ -29,7 +29,7 @@ function csvCell(value, { raw = false } = {}) {
 const csvRow = (cells) => cells.join(',');
 
 const istDate = (ms) => (ms ? new Date(ms + IST_OFFSET_MS).toISOString().slice(0, 10) : '');
-const kgText = (halfKg) => `${(halfKg / 2).toLocaleString('en-IN', { maximumFractionDigits: 1 })} kg`;
+const kgText = (kg) => (kg < 1 ? `${Math.round(kg * 1000)} g` : `${kg.toLocaleString('en-IN', { maximumFractionDigits: 2 })} kg`);
 
 function splitName(name) {
   const parts = String(name).trim().split(/\s+/);
@@ -71,11 +71,11 @@ function createCustomerService(db, logger) {
        WHERE o.status NOT IN ${NOT_COUNTED} AND o.payment_status != 'pending'
        GROUP BY i.product_name COLLATE NOCASE ORDER BY i.product_name COLLATE NOCASE`),
     productsFor: db.prepare(`
-      SELECT o.customer_id, i.product_name AS name, SUM(i.quantity_half_kg) AS half_kg, COUNT(DISTINCT o.id) AS orders
+      SELECT o.customer_id, i.product_name AS name, SUM(i.quantity_grams) AS grams, COUNT(DISTINCT o.id) AS orders
         FROM orders o JOIN order_items i ON i.order_id = o.id
        WHERE o.customer_id IN (SELECT value FROM json_each(?)) AND o.status NOT IN ${NOT_COUNTED} AND o.payment_status != 'pending'
        GROUP BY o.customer_id, i.product_name
-       ORDER BY o.customer_id, half_kg DESC, name`),
+       ORDER BY o.customer_id, grams DESC, name`),
     latestPincode: db.prepare(`
       SELECT customer_id, pincode FROM orders
        WHERE customer_id IN (SELECT value FROM json_each(?)) AND pincode != ''
@@ -151,7 +151,7 @@ function createCustomerService(db, logger) {
     const map = new Map();
     for (const r of stmt.productsFor.all(JSON.stringify(ids))) {
       if (!map.has(r.customer_id)) map.set(r.customer_id, []);
-      map.get(r.customer_id).push({ name: r.name, quantityKg: r.half_kg / 2, orders: r.orders });
+      map.get(r.customer_id).push({ name: r.name, quantityKg: r.grams / 1000, orders: r.orders });
     }
     return map;
   }
@@ -293,7 +293,7 @@ function createCustomerService(db, logger) {
           ),
         ];
         for (const r of rows) {
-          const bought = (products.get(r.id) || []).map((p) => `${p.name} ${kgText(p.quantityKg * 2)}`).join('; ');
+          const bought = (products.get(r.id) || []).map((p) => `${p.name} ${kgText(p.quantityKg)}`).join('; ');
           lines.push(
             csvRow([
               csvCell(r.name),

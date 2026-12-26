@@ -219,7 +219,7 @@ function render(order, token, shopPhone) {
         'ul',
         { class: 'track-items' },
         order.items.map((i) =>
-          el('li', {}, el('span', {}, `${i.name}, ${formatKg(i.quantityKg)} at ${formatINR(i.pricePerKg)}/kg`), el('strong', {}, formatINR(i.lineTotal))),
+          el('li', {}, el('span', {}, i.quantityKg <= 1 ? `${i.name}, ${formatKg(i.quantityKg)}` : `${i.name}, ${formatKg(i.quantityKg)} at ${formatINR(i.pricePerKg)}/kg`), el('strong', {}, formatINR(i.lineTotal))),
         ),
       ),
       el(
