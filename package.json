@@ -15,6 +15,7 @@
     "backup": "node --env-file-if-exists=.env scripts/backup.js",
     "verify-offsite": "node --env-file-if-exists=.env scripts/verify-offsite.js",
     "deploy": "bash scripts/deploy.sh",
+    "set-secret": "bash scripts/set-secret.sh",
     "test": "node --test --test-concurrency=1 \"test/*.test.js\""
   },
   "dependencies": {
