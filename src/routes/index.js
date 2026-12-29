@@ -213,8 +213,10 @@ function createApiRouter({ config, services, auth, clock = Date.now }) {
     '/orders/:trackingToken/payment/cancel',
     payLimiter,
     handle((req, res) => {
-      const result = payments.abandon(orders.idForTrackingToken(req.params.trackingToken));
-      res.json({ data: { result } });
+      const orderId = orders.idForTrackingToken(req.params.trackingToken);
+      const result = payments.abandon(orderId);
+      // The items come back so the order page can refill the cart (customers never see product ids otherwise).
+      res.json({ data: { result, items: result === 'cancelled' ? payments.cartItems(orderId) : [] } });
     }),
   );
 

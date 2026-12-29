@@ -143,6 +143,8 @@ test('closing the payment window cancels the order: the shop never sees it', asy
   const cancel = await t.request('POST', `/api/orders/${token}/payment/cancel`);
   assert.equal(cancel.status, 200);
   assert.equal(cancel.body.data.result, 'cancelled');
+  // The items come back so the order page can refill the cart for another way to pay.
+  assert.deepEqual(cancel.body.data.items, [{ productId: 2, grams: 1000 }]);
   const order = (await t.request('GET', `/api/orders/${token}`)).body.data;
   assert.equal(order.stage, 'cancelled');
   assert.equal(order.paymentStatus, 'expired');
@@ -168,6 +170,7 @@ test('payment cancel after a successful payment leaves the order alone; cash ord
   await t.request('POST', `/api/orders/${token}/payment/confirm`, { body: { simulated: true } });
   const cancel = await t.request('POST', `/api/orders/${token}/payment/cancel`);
   assert.equal(cancel.body.data.result, 'paid');
+  assert.deepEqual(cancel.body.data.items, []); // a paid order is not handed back to the cart
   const order = (await t.request('GET', `/api/orders/${token}`)).body.data;
   assert.equal(order.paymentStatus, 'paid');
   assert.equal(order.stage, 'placed');

@@ -121,13 +121,70 @@ function payBox(order, token) {
         }
       }),
   });
+  const onDelivery = payOnDeliveryAllowed(order.total);
+  const change = el('button', {
+    type: 'button',
+    class: 'btn btn--outline btn--lg',
+    text: onDelivery ? 'Pay on delivery instead' : 'Change payment method',
+    onclick: (event) => withBusy(event.currentTarget, () => changePayment(token)),
+  });
   return el(
     'section',
     { class: 'notice notice--warn track__section track__pay', 'aria-labelledby': 'track-pay-title' },
     el('h2', { id: 'track-pay-title' }, 'Payment not completed'),
     el('p', {}, 'Your order is saved but the shop starts only after payment. Unpaid orders are cancelled automatically after a while.'),
-    button,
+    el('div', { class: 'track__pay-actions' }, button, change),
+    onDelivery ? el('p', { class: 'field__hint' }, onDeliveryHint()) : null,
   );
+}
+
+/** The shop's payment options, for the "pay another way" button. */
+let trackConfig = {};
+async function loadTrackConfig() {
+  try {
+    trackConfig = await api('/api/config', { retries: 1 });
+  } catch {
+    /* the button still works, with a general label */
+  }
+}
+function payOnDeliveryAllowed(total) {
+  const methods = trackConfig.paymentMethods || [];
+  const max = trackConfig.codMaxAmount || 0;
+  return (methods.includes('cod') || methods.includes('upi_on_delivery')) && (!max || total <= max);
+}
+function onDeliveryHint() {
+  const methods = trackConfig.paymentMethods || [];
+  const how = [methods.includes('cod') && 'cash', methods.includes('upi_on_delivery') && 'UPI'].filter(Boolean).join(' or ');
+  const max = trackConfig.codMaxAmount || 0;
+  return `${max ? `Orders up to ${formatINR(max)}` : 'Orders'} can be paid in ${how} when the order arrives.`;
+}
+
+/**
+ * Cancels the unpaid order (nothing was charged) and goes back to the counter
+ * with the same items in the cart, so the customer can choose another way to pay.
+ */
+async function changePayment(token) {
+  let result;
+  let lines = [];
+  try {
+    ({ result, items: lines = [] } = await api(`/api/orders/${encodeURIComponent(token)}/payment/cancel`, { method: 'POST', retries: 2 }));
+  } catch (err) {
+    toast(err.message, 'error', 6000);
+    return;
+  }
+  if (result === 'paid') {
+    toast('Your payment went through, so the order stands.', 'success', 6000);
+    const fresh = await api(`/api/orders/${encodeURIComponent(token)}`, { retries: 1 });
+    render(fresh, token, currentShopPhone);
+    return;
+  }
+  const items = Object.fromEntries(lines.map((i) => [i.productId, i.grams]));
+  try {
+    sessionStorage.setItem('chickit.changePayment', JSON.stringify({ token, items }));
+  } catch {
+    /* storage blocked: the counter opens with whatever cart it has */
+  }
+  location.hash = '';
 }
 
 /** What the customer needs to know about the money. */
@@ -263,13 +320,9 @@ export function startTrack(token, shopPhone = '') {
   root.replaceChildren(el('p', { class: 'notice' }, 'Loading your order…'));
   root.focus();
   let lastStage = null;
-  if (!shopPhone) {
-    api('/api/config')
-      .then((cfg) => {
-        shopPhone = cfg.shopPhone || '';
-      })
-      .catch(() => {});
-  }
+  loadTrackConfig().then(() => {
+    if (!shopPhone) shopPhone = trackConfig.shopPhone || '';
+  });
   const mine = createPoller(
     async () => {
       const order = await api(`/api/orders/${encodeURIComponent(token)}`, { retries: 1 });

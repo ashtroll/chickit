@@ -7,6 +7,7 @@ import { el, $, api, ApiError, formatINR, formatKg, uuid, toast, withBusy, showF
 const CART_KEY = 'chickit.cart.v2'; // productId -> grams
 const OLD_CART_KEY = 'chickit.cart.v1'; // productId -> half-kg units, from before 250 g packs
 const ORDERS_KEY = 'chickit.orders.v1';
+const CHANGE_PAYMENT_KEY = 'chickit.changePayment'; // order page -> counter: { token, items: { productId: grams } }
 const VERIFIED_KEY = 'chickit.phoneVerification';
 const LAST_ORDER_KEY = 'chickit.lastOrder.v2'; // productId -> grams of the last order placed here
 const DETAILS_KEY = 'chickit.details.v1'; // delivery details, only if the customer chose to save them
@@ -970,6 +971,44 @@ async function cancelUnpaid(token) {
   }
 }
 
+/**
+ * Back from an unpaid order whose customer chose to pay another way (the order
+ * page cancelled it): its items go back in the cart and checkout opens, with
+ * pay on delivery picked when the shop allows it for this total.
+ */
+function resumeChangedPayment() {
+  let handoff = null;
+  try {
+    handoff = JSON.parse(sessionStorage.getItem(CHANGE_PAYMENT_KEY) || 'null');
+    sessionStorage.removeItem(CHANGE_PAYMENT_KEY);
+  } catch {
+    return;
+  }
+  if (!handoff || typeof handoff.items !== 'object' || !handoff.items) return;
+  if (typeof handoff.token === 'string') forgetOrder(handoff.token);
+  renderActiveOrderBanner();
+  const wanted = Object.entries(handoff.items).filter(([, g]) => validGrams(g));
+  if (wanted.length) {
+    for (const id of [...state.cart.keys()]) setGrams(id, 0); // the cancelled order replaces the cart
+    for (const [id, g] of wanted) setGrams(Number(id), g);
+  }
+  state.idempotencyKey = null;
+  if (!state.cart.size) {
+    toast('Those items are not on the counter today. Your earlier order was cancelled and nothing was charged.', 'error', 6000);
+    return;
+  }
+  openCart();
+  if ($('#cart-checkout').disabled) return; // sold out or closed: the cart says why
+  showCheckoutStep();
+  const onDelivery = ['cod', 'upi_on_delivery']
+    .map((m) => document.querySelector(`.pay-option[data-method="${m}"]:not([hidden]) input:not(:disabled)`))
+    .find(Boolean);
+  if (onDelivery) onDelivery.checked = true;
+  const alertBox = $('#checkout-alert');
+  alertBox.textContent = 'Your unpaid order was cancelled and nothing was charged. Choose how to pay, then place the order again.';
+  alertBox.hidden = false;
+}
+
 // ---------------- Ordering hours ----------------
 // The shop takes orders only in its hours (6 am to 9 pm). Outside them the
 // counter stays open for browsing and filling the cart; checkout waits.
@@ -1199,6 +1238,7 @@ export async function startStore() {
   scheduleHours();
   renderActiveOrderBanner();
   await loadProducts();
+  resumeChangedPayment();
 }
 
 export function stopStore() {

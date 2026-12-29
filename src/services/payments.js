@@ -58,6 +58,7 @@ function createPaymentService(db, config, logger, { fetchImpl = fetch, events = 
   const stmt = {
     order: db.prepare('SELECT * FROM orders WHERE id = ?'),
     items: db.prepare('SELECT product_name, quantity_grams FROM order_items WHERE order_id = ? ORDER BY id'),
+    cartItems: db.prepare('SELECT product_id, quantity_grams FROM order_items WHERE order_id = ? AND product_id IS NOT NULL ORDER BY id'),
     byOrder: db.prepare('SELECT * FROM payments WHERE order_id = ?'),
     byId: db.prepare('SELECT * FROM payments WHERE id = ?'),
     byGatewayOrder: db.prepare('SELECT * FROM payments WHERE gateway_order_id = ?'),
@@ -331,6 +332,11 @@ function createPaymentService(db, config, logger, { fetchImpl = fetch, events = 
         }
         return 'cancelled';
       }).immediate();
+    },
+
+    /** What a cancelled unpaid order held, so the customer can put it back in the cart and pay another way. */
+    cartItems(orderId) {
+      return stmt.cartItems.all(orderId).map((i) => ({ productId: i.product_id, grams: i.quantity_grams }));
     },
 
     /** Cancels online orders left unpaid for longer than the timeout. */

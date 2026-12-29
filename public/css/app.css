@@ -597,6 +597,7 @@ p { margin: 0; }
 .pay-option[hidden] { display: none; }
 .track__pay { display: grid; gap: 0.6rem; justify-items: start; }
 .track__pay .btn { min-width: 12rem; }
+.track__pay-actions { display: flex; flex-wrap: wrap; gap: 0.6rem; }
 
 /* Optional checkout fields fold away so the form looks as short as it is */
 .more-fields { border-top: 1px solid var(--rule); border-bottom: 1px solid var(--rule); }
