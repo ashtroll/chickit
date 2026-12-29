@@ -382,3 +382,29 @@
   .order-drop { transition: none; }
   .order-drop__eyebrow::before { animation: none; }
 }
+
+/* ---------- "Taking orders" switch (admin overview) ----------
+   The shop's open/closed sign: a thick rule in green or red, and a cream band
+   while the admin's switch overrides the normal hours. */
+.ordering-card {
+  display: flex; align-items: center; justify-content: space-between; gap: 1rem; margin-bottom: 1.5rem;
+  padding: 1rem 1.1rem; border-radius: var(--radius-lg); background: var(--paper-bright);
+  border: 1.5px solid var(--rule); border-left: 6px solid var(--ok);
+}
+.ordering-card.is-off { border-left-color: var(--alert); }
+.ordering-card.is-override { background: var(--lemon); border-color: var(--ink); border-left-width: 6px; }
+.ordering-card.is-override.is-on { border-left-color: var(--ok); }
+.ordering-card.is-override.is-off { border-left-color: var(--alert); }
+.ordering-card__text { display: grid; gap: 0.3rem; justify-items: start; }
+.ordering-card__title { font-size: 1.5rem; }
+.ordering-card.is-on .ordering-card__title { color: var(--ok); }
+.ordering-card.is-off .ordering-card__title { color: var(--alert); }
+.ordering-card__note { margin: 0; color: var(--ink-soft); max-width: 46ch; }
+.ordering-card .link-btn { text-align: left; }
+.ordering-card.is-override .ordering-card__note { color: var(--ink); }
+.switch--lg { min-width: 96px; font-size: 0.95rem; }
+.switch--lg .switch__track { width: 72px; height: 40px; }
+.switch--lg .switch__thumb { width: 32px; height: 32px; }
+.switch--lg[aria-checked='true'] .switch__thumb { transform: translateX(32px); }
+.switch--lg[aria-checked='false'] .switch__track { background: var(--alert); }
+.switch--lg[aria-checked='false'] .switch__label { color: var(--alert); }

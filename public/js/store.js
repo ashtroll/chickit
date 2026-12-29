@@ -983,9 +983,21 @@ function ordersOpenNow() {
   return Boolean(h.opensAt) && shopNow() >= h.opensAt;
 }
 
+const istClock = new Intl.DateTimeFormat('en-IN', { timeZone: 'Asia/Kolkata', hour: 'numeric', minute: '2-digit', hour12: true });
+/** "6 am", "9:30 pm": when ordering opens again, in India time. */
+function opensLabel(h) {
+  if (!h.opensAt) return h.openLabel;
+  return istClock.format(new Date(h.opensAt)).replace(':00', '').replace(/\s?([ap])\.?m\.?/i, (_, x) => ` ${x.toLowerCase()}m`);
+}
+/** The shop switched ordering off itself (not the normal night closing). */
+const pausedByShop = (h) => h?.override && !h.override.open;
+
 function closedText() {
   const h = hours();
-  return h ? `We take orders from ${h.openLabel} to ${h.closeLabel}. Ordering opens again at ${h.openLabel}.` : '';
+  if (!h) return '';
+  return pausedByShop(h)
+    ? `We are not taking orders right now. Ordering opens again at ${opensLabel(h)}.`
+    : `We take orders from ${h.openLabel} to ${h.closeLabel}. Ordering opens again at ${opensLabel(h)}.`;
 }
 
 function renderHours() {
@@ -1000,8 +1012,10 @@ function renderHours() {
   if (!open) {
     banner.className = 'hours-banner hours-banner--closed';
     banner.replaceChildren(
-      el('p', { class: 'hours-banner__title' }, `Closed for the night. Ordering opens at ${h.openLabel}.`),
-      el('p', {}, `We take orders from ${h.openLabel} to ${h.closeLabel}. You can still fill your cart now and place it in the morning.`),
+      pausedByShop(h)
+        ? el('p', { class: 'hours-banner__title' }, `We are not taking orders right now. Ordering opens at ${opensLabel(h)}.`)
+        : el('p', { class: 'hours-banner__title' }, `Closed for the night. Ordering opens at ${opensLabel(h)}.`),
+      el('p', {}, pausedByShop(h) ? 'You can still fill your cart now and place it when we open.' : `We take orders from ${h.openLabel} to ${h.closeLabel}. You can still fill your cart now and place it in the morning.`),
     );
     banner.hidden = false;
   } else if (minutesLeft !== null && minutesLeft <= 30) {

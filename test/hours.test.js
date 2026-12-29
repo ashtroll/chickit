@@ -71,3 +71,64 @@ test('the shop refuses new orders after 9 pm and takes them again from 6 am', as
   assert.equal(retry.body.data.order.orderNumber, open.body.data.order.orderNumber);
   assert.equal((await t.placeOrder()).status, 409);
 });
+
+test('the admin switch opens the shop at night until 6 am, and closes it by day until 9 pm', async (tt) => {
+  let now = ist(22, 15);
+  const t = await startServer({ ORDER_HOURS: '06:00-21:00' }, { clock: () => now });
+  tt.after(() => t.close());
+  const admin = await t.login('admin');
+  const butcher = await t.login('butcher');
+  const config = async () => (await t.request('GET', '/api/config')).body.data.orderHours;
+  const flip = (open, token = admin) => t.request('POST', '/api/admin/ordering', { token, body: { open } });
+
+  // Only the admin can flip it.
+  assert.equal((await t.request('POST', '/api/admin/ordering', { body: { open: true } })).status, 401);
+  assert.equal((await flip(true, butcher)).status, 403);
+  assert.equal((await flip('yes')).status, 400);
+
+  // 10:15 pm: closed by the hours. Switch on: orders work until the morning.
+  const on = await flip(true);
+  assert.equal(on.status, 200);
+  assert.equal(on.body.data.isOpen, true);
+  assert.equal(on.body.data.override.open, true);
+  assert.equal(on.body.data.override.until, ist(6, 0, 30));
+  assert.equal(on.body.data.closesAt, ist(21, 0, 30), 'it then stays open through the normal day');
+  assert.equal((await config()).isOpen, true);
+  assert.equal((await t.placeOrder()).status, 201);
+  const dash = await t.request('GET', '/api/admin/dashboard', { token: admin });
+  assert.equal(dash.body.data.ordering.override.open, true);
+
+  // 6 am: the switch has run out; the normal hours carry on (open).
+  now = ist(6, 0, 30);
+  let h = await config();
+  assert.equal(h.isOpen, true);
+  assert.equal(h.override, null);
+
+  // 10 am: switch off. Customers get a plain "not right now" message.
+  now = ist(10, 0, 30);
+  const off = await flip(false);
+  assert.equal(off.body.data.isOpen, false);
+  assert.equal(off.body.data.override.until, ist(21, 0, 30));
+  assert.equal(off.body.data.opensAt, ist(6, 0, 31), 'next opening is the following morning');
+  const refused = await t.placeOrder();
+  assert.equal(refused.status, 409);
+  assert.equal(refused.body.error.message, 'We are not taking orders right now. Please order again after 6 am.');
+
+  // Back to normal hours at once.
+  const normal = await flip(null);
+  assert.equal(normal.body.data.isOpen, true);
+  assert.equal(normal.body.data.override, null);
+  assert.equal((await t.placeOrder()).status, 201);
+
+  // Flipping to what the hours already say changes nothing.
+  assert.equal((await flip(true)).body.data.override, null);
+
+  // Switched off in the evening: at 9 pm the night closing simply carries on.
+  now = ist(20, 0, 30);
+  await flip(false);
+  now = ist(21, 0, 30);
+  h = await config();
+  assert.equal(h.isOpen, false);
+  assert.equal(h.override, null);
+  assert.equal((await t.placeOrder()).body.error.message, 'We take orders from 6 am to 9 pm. Please order again after 6 am.');
+});

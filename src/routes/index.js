@@ -9,7 +9,8 @@
  *   any staff : POST /api/logout, GET /api/session (riders too)
  *   rider     : POST /api/rider/login (public, rate-limited), /api/rider/* (own deliveries only)
  *   butcher+  : /api/staff/*   (admins may also use these), including order receipts and push alerts
- *   admin     : POST/PUT/DELETE /api/products, /api/admin/* (including customers, erasure, riders, zones, settings and audience exports)
+ *   admin     : POST/PUT/DELETE /api/products, /api/admin/* (including customers, erasure, riders, zones, settings, the
+ *               "Taking orders" switch and audience exports)
  */
 const express = require('express');
 const { rateLimit } = require('express-rate-limit');
@@ -36,7 +37,6 @@ const {
 } = require('../lib/validation');
 const { TRIP_MAX_RANGE } = require('../services/zones');
 const { MAX_ORDER_GRAMS } = require('../lib/pricing');
-const { orderingStatus, closedMessage } = require('../lib/hours');
 const { productImageUpload } = require('../middleware/upload');
 const { storeUploadedImage } = require('../services/images');
 const { ROLES } = require('../services/sessions');
@@ -87,7 +87,7 @@ async function sendReceipt(res, config, order, copy) {
 }
 
 function createApiRouter({ config, services, auth, clock = Date.now }) {
-  const { sessions, products, orders, otp, customers, payments, riders, delivery, zones, push } = services;
+  const { sessions, products, orders, otp, customers, payments, riders, delivery, zones, push, ordering } = services;
   const router = express.Router();
   const staffOnly = auth.requireRole('butcher', 'admin');
   const adminOnly = auth.requireRole('admin');
@@ -133,8 +133,8 @@ function createApiRouter({ config, services, auth, clock = Date.now }) {
         mapProvider: config.googleMapsKey ? 'google' : 'osm',
         // Outlines of the zones the shop delivers to (no names). Empty: zones are not in use.
         deliveryArea: zones.deliveryArea(),
-        // Orders are taken only inside these hours (India time).
-        orderHours: orderingStatus(config.orderHours, clock()),
+        // Orders are taken only inside these hours (India time), or when the admin switches ordering on.
+        orderHours: ordering.status(),
         serverTime: clock(),
       },
     });
@@ -160,9 +160,9 @@ function createApiRouter({ config, services, auth, clock = Date.now }) {
       }
       // Closed for the night: no new orders. A retry of an order created just
       // before closing still gets its original answer.
-      const hours = orderingStatus(config.orderHours, clock());
+      const hours = ordering.status();
       if (!hours.isOpen && !orders.hasIdempotencyKey(idempotencyKey)) {
-        throw new AppError(409, 'SHOP_CLOSED', closedMessage(config.orderHours), { opensAt: hours.opensAt });
+        throw new AppError(409, 'SHOP_CLOSED', ordering.closedMessage(), { opensAt: hours.opensAt });
       }
       const result = orders.create(input, idempotencyKey, { phoneVerified });
       if (result.order.paymentStatus === 'pending') {
@@ -480,7 +480,19 @@ function createApiRouter({ config, services, auth, clock = Date.now }) {
     adminOnly,
     handle((_req, res) => {
       res.set('Cache-Control', 'no-store');
-      res.json({ data: orders.dashboard() });
+      res.json({ data: { ...orders.dashboard(), ordering: ordering.status() } });
+    }),
+  );
+
+  // The "Taking orders" switch: { open: true | false } until the next scheduled
+  // opening or closing, or { open: null } for the normal hours now.
+  router.post(
+    '/admin/ordering',
+    adminOnly,
+    handle((req, res) => {
+      const open = req.body?.open;
+      if (open !== true && open !== false && open !== null) throw badRequest('open must be true, false or null.');
+      res.json({ data: ordering.set(open) });
     }),
   );
 

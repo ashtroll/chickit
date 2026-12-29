@@ -20,6 +20,7 @@ const { createRiderService } = require('./services/riders');
 const { createDeliveryService } = require('./services/delivery');
 const { createZoneService } = require('./services/zones');
 const { createPushService } = require('./services/push');
+const { createOrderingService } = require('./services/ordering');
 const { createAuth } = require('./middleware/auth');
 const { securityHeaders, corsAndOriginGuard } = require('./middleware/security');
 const { requestLogger, apiNotFound, errorHandler } = require('./middleware/errors');
@@ -55,6 +56,7 @@ async function createApp(config, { logger = createLogger(config.logLevel), fetch
     payments,
     zones,
     push,
+    ordering: createOrderingService(db, config, logger, { clock }),
     orders: createOrderService(db, config, logger, customers, payments, zones, events),
     otp: createOtpService(db, config, createSmsSender(config, logger), logger),
     riders: createRiderService(db, logger),

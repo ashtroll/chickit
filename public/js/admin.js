@@ -2,7 +2,7 @@
 // riders, delivery zones and product management.
 import { el, $, api, formatINR, formatKg, formatDateTime, createPoller, toast, confirmDialog, withBusy, showFieldErrors, paymentSummary } from './lib.js';
 import { loadLeaflet } from './mappin.js';
-import { getToken, staffApi, renderLogin, setStaffBar, logoutButton, tabBar, statusBadge, setConnectionBanner, receiptButton, downloadFile, zoneTag, STATUS_LABEL } from './staff-common.js';
+import { getToken, staffApi, renderLogin, setStaffBar, logoutButton, tabBar, statusBadge, setConnectionBanner, receiptButton, downloadFile, zoneTag, preserveFocus, STATUS_LABEL } from './staff-common.js';
 
 const ROLE = 'admin';
 const MAX_IMAGE_BYTES = 5 * 1024 * 1024;
@@ -35,10 +35,66 @@ function metric(label, value, note) {
   return el('div', { class: 'metric' }, el('dt', {}, label), el('dd', {}, value), note ? el('p', { class: 'metric__note' }, note) : null);
 }
 
+/**
+ * The "Taking orders" switch. Orders follow the shop's hours (6 am to 9 pm);
+ * flipping the switch overrides them only until the next opening or closing
+ * time, so it can never be left on all night by mistake.
+ */
+function orderingCard(o) {
+  const on = o.isOpen;
+  const hours = `${o.openLabel} to ${o.closeLabel}`;
+  let note;
+  if (o.override?.open) note = `Switched on by you. Customers can order now. Normal hours (${hours}) carry on from ${o.override.untilLabel}.`;
+  else if (o.override) note = `Switched off by you. Customers cannot order. Normal hours (${hours}) carry on from ${o.override.untilLabel}.`;
+  else note = `Following the normal hours, ${hours} India time. ${on ? `Orders close at ${o.closeLabel}.` : `Orders open at ${o.openLabel}.`}`;
+  return el(
+    'section',
+    { class: `ordering-card${on ? ' is-on' : ' is-off'}${o.override ? ' is-override' : ''}`, 'aria-labelledby': 'ordering-title' },
+    el(
+      'div',
+      { class: 'ordering-card__text' },
+      el('h2', { class: 'ordering-card__title', id: 'ordering-title' }, on ? 'Taking orders' : 'Not taking orders'),
+      el('p', { class: 'ordering-card__note' }, note),
+      o.override
+        ? el('button', { type: 'button', class: 'link-btn', dataset: { focusKey: 'ordering-normal' }, text: 'Back to normal hours now', onclick: (e) => setOrdering(null, e.currentTarget) })
+        : null,
+    ),
+    el(
+      'button',
+      {
+        type: 'button',
+        role: 'switch',
+        class: 'switch switch--lg',
+        'aria-checked': String(on),
+        'aria-label': 'Take orders now',
+        dataset: { focusKey: 'ordering-switch' },
+        onclick: (e) => setOrdering(!on, e.currentTarget),
+      },
+      el('span', { class: 'switch__track', 'aria-hidden': 'true' }, el('span', { class: 'switch__thumb' })),
+      el('span', { class: 'switch__label' }, on ? 'On' : 'Off'),
+    ),
+  );
+}
+
+async function setOrdering(open, button) {
+  button.disabled = true;
+  try {
+    const s = await call('/api/admin/ordering', { method: 'POST', body: { open } });
+    toast(s.isOpen ? 'The shop is taking orders now.' : 'The shop is not taking orders now.', 'success');
+    await renderOverview();
+    $('[data-focus-key="ordering-switch"]')?.focus();
+  } catch (err) {
+    if (err.status !== 401) toast(err.message, 'error');
+    if (button.isConnected) button.disabled = false;
+  }
+}
+
 async function renderOverview() {
   const data = await call('/api/admin/dashboard');
   if (currentTab !== 'overview') return;
-  panel().replaceChildren(
+  // Refreshed every 15 seconds: keep keyboard focus on the same control.
+  preserveFocus(panel(), () => panel().replaceChildren(
+    data.ordering ? orderingCard(data.ordering) : '',
     el('h2', { class: 'panel-title' }, 'Today'),
     el(
       'dl',
@@ -61,7 +117,7 @@ async function renderOverview() {
       { class: 'panel-lede' },
       'Revenue counts delivered orders only, on the day they were delivered (India time). Orders still in progress are shown separately as pending value. Rejected and cancelled orders never count.',
     ),
-  );
+  ));
 }
 
 // ---------------- Orders ----------------
