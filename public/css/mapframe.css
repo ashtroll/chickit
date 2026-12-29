@@ -1,0 +1,3 @@
+/* The Google map page inside the checkout map dialog (see src/mapframe.js). */
+html, body { margin: 0; height: 100%; background: #e9ece6; }
+#map { position: absolute; inset: 0; }

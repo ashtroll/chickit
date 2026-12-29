@@ -16,6 +16,7 @@ const { badRequest, notFound, conflict } = require('../lib/errors');
 const { canTransition, ACTIVE, TERMINAL, CUSTOMER_STAGE } = require('../lib/orderStatus');
 const { istDayBounds, parseIstDate, DAY_MS } = require('../lib/time');
 const { ATTEMPT_REASONS, MAX_CODE_ATTEMPTS, newDeliveryCode } = require('../lib/delivery');
+const { linePricePaise } = require('../lib/pricing');
 
 const ORDER_NUMBER_ALPHABET = 'ABCDEFGHJKMNPQRSTUVWXYZ23456789';
 
@@ -42,8 +43,14 @@ function groupByOrderId(rows) {
 /** Orders the shop can see: paid online, or paid on delivery. */
 const VISIBLE = "payment_status NOT IN ('pending', 'expired')";
 
-function createOrderService(db, config, logger, customers, payments) {
+/**
+ * `events` (optional EventEmitter) gets 'order:visible' with the order id when a
+ * pay-on-delivery order is placed; payments.js emits it when an online order is paid.
+ */
+function createOrderService(db, config, logger, customers, payments, zones, events = null) {
   const deliveryFeePaise = config.deliveryFeeRupees * 100;
+  const codMaxPaise = (config.codMaxRupees || 0) * 100;
+  const rupeeText = (paise) => `₹${(paise / 100).toLocaleString('en-IN')}`;
 
   // Tracking tokens: "<order number>.<HMAC>". The HMAC uses the server secret
   // plus a random per-order salt, so tokens cannot be guessed or forged from
@@ -59,19 +66,22 @@ function createOrderService(db, config, logger, customers, payments) {
   const stmt = {
     byIdempotencyKey: db.prepare('SELECT id, request_fingerprint FROM orders WHERE idempotency_key = ?'),
     orderNumberExists: db.prepare('SELECT 1 FROM orders WHERE order_number = ?'),
-    product: db.prepare('SELECT id, name, category, price_per_kg_paise, is_available FROM products WHERE id = ?'),
+    product: db.prepare(
+      'SELECT id, name, category, price_per_kg_paise, price_250g_paise, price_500g_paise, price_750g_paise, is_available FROM products WHERE id = ?',
+    ),
     insertOrder: db.prepare(`
       INSERT INTO orders (order_number, tracking_salt, idempotency_key, request_fingerprint, customer_name, phone,
                           address, landmark, pincode, notes, payment_method, status, subtotal_paise,
                           delivery_fee_paise, total_paise, created_at, updated_at, customer_id, phone_verified,
-                          payment_status, board_seq, delivery_code, location_lat, location_lng, location_accuracy_m)
+                          payment_status, board_seq, delivery_code, location_lat, location_lng, location_accuracy_m,
+                          zone_id)
       VALUES (@orderNumber, @salt, @idempotencyKey, @fingerprint, @customerName, @phone, @address, @landmark,
               @pincode, @notes, @paymentMethod, 'placed', @subtotal, @deliveryFee, @total, @now, @now, @customerId,
               @phoneVerified, @paymentStatus,
               CASE WHEN @paymentStatus = 'not_required' THEN (SELECT COALESCE(MAX(board_seq), 0) + 1 FROM orders) END,
-              @deliveryCode, @lat, @lng, @accuracy)`),
+              @deliveryCode, @lat, @lng, @accuracy, @zoneId)`),
     insertItem: db.prepare(`
-      INSERT INTO order_items (order_id, product_id, product_name, category, price_per_kg_paise, quantity_half_kg,
+      INSERT INTO order_items (order_id, product_id, product_name, category, price_per_kg_paise, quantity_grams,
                                line_total_paise)
       VALUES (?, ?, ?, ?, ?, ?, ?)`),
     insertHistory: db.prepare(`
@@ -137,8 +147,10 @@ function createOrderService(db, config, logger, customers, payments) {
     for (const list of historyByOrder.values()) for (const h of list) riderIds.add(h.rider_id);
     riderIds.delete(null);
     const riders = riderIds.size ? new Map(stmt.ridersFor.all(JSON.stringify([...riderIds])).map((r) => [r.id, r])) : new Map();
+    const zoneTags = zones.tags();
     return rows.map((row) => ({
       row,
+      zone: row.zone_id ? zoneTags.get(row.zone_id) || null : null,
       items: itemsByOrder.get(row.id) || [],
       history: historyByOrder.get(row.id) || [],
       openAttempt: attempts.get(row.id) || null,
@@ -157,20 +169,20 @@ function createOrderService(db, config, logger, customers, payments) {
     name: item.product_name,
     category: item.category,
     pricePerKg: rupees(item.price_per_kg_paise),
-    quantityKg: item.quantity_half_kg / 2,
+    quantityKg: item.quantity_grams / 1000,
     lineTotal: rupees(item.line_total_paise),
   });
 
   /** Customer view of a line item: no product id or category. */
   const customerItemDto = (item) => ({
     name: item.product_name,
-    quantityKg: item.quantity_half_kg / 2,
+    quantityKg: item.quantity_grams / 1000,
     pricePerKg: rupees(item.price_per_kg_paise),
     lineTotal: rupees(item.line_total_paise),
   });
 
   /** Full order for staff screens (includes contact details and audit trail). */
-  function staffDto({ row, items, history, openAttempt, riders }) {
+  function staffDto({ row, zone, items, history, openAttempt, riders }) {
     const rider = row.rider_id ? riders.get(row.rider_id) : null;
     return {
       id: row.id,
@@ -184,6 +196,7 @@ function createOrderService(db, config, logger, customers, payments) {
       address: row.address,
       landmark: row.landmark,
       pincode: row.pincode,
+      zone: zone || null,
       notes: row.notes,
       paymentMethod: row.payment_method,
       paymentStatus: row.payment_status,
@@ -278,18 +291,27 @@ function createOrderService(db, config, logger, customers, payments) {
       return { id: existing.id, replayed: true };
     }
 
+    // Once the shop delivers by zone, the door pin decides the zone; the customer never picks one.
+    let zone = null;
+    if (zones.inUse()) {
+      if (!input.location) {
+        throw badRequest('Pin your door on the map so we can check we deliver to you.', { location: 'Pin your door on the map.' });
+      }
+      zone = zones.zoneFor(input.location);
+      if (!zone) {
+        const call = config.shopPhone ? ` Call ${config.shopPhone} to check.` : '';
+        throw badRequest(`Sorry, we don't deliver to this spot yet.${call}`, { location: `Sorry, we don't deliver here yet.${call}` });
+      }
+    }
+
     const lines = [];
     const unavailable = [];
     const missing = [];
-    for (const { productId, halfUnits } of input.items) {
+    for (const { productId, grams } of input.items) {
       const product = stmt.product.get(productId);
       if (!product) missing.push(productId);
       else if (product.is_available !== 1) unavailable.push({ productId, name: product.name });
-      else {
-        // price is whole rupees (even paise), so half-kg multiples stay integral
-        const lineTotal = (product.price_per_kg_paise * halfUnits) / 2;
-        lines.push({ product, halfUnits, lineTotal });
-      }
+      else lines.push({ product, grams, lineTotal: linePricePaise(product, grams) });
     }
     if (missing.length) {
       throw badRequest('Some products in your cart no longer exist. Please review your cart.', { missingProductIds: missing });
@@ -303,6 +325,15 @@ function createOrderService(db, config, logger, customers, payments) {
     }
 
     const subtotal = lines.reduce((sum, l) => sum + l.lineTotal, 0);
+    // Large orders are paid online only: the rider never carries a big sum,
+    // and the shop is never left with a large unpaid order at the door.
+    if (input.paymentMethod !== 'online' && codMaxPaise && subtotal + deliveryFeePaise > codMaxPaise) {
+      throw conflict(
+        `Orders above ${rupeeText(codMaxPaise)} must be paid online. Please choose "Pay online".`,
+        'PAY_ONLINE_REQUIRED',
+        { codMaxRupees: config.codMaxRupees },
+      );
+    }
     let orderNumber = randomOrderNumber();
     while (stmt.orderNumberExists.get(orderNumber)) orderNumber = randomOrderNumber();
     const now = Date.now();
@@ -333,17 +364,20 @@ function createOrderService(db, config, logger, customers, payments) {
       lat: input.location ? input.location.lat : null,
       lng: input.location ? input.location.lng : null,
       accuracy: input.location ? input.location.accuracy : null,
+      zoneId: zone ? zone.id : null,
     });
     const orderId = Number(info.lastInsertRowid);
     for (const l of lines) {
-      stmt.insertItem.run(orderId, l.product.id, l.product.name, l.product.category, l.product.price_per_kg_paise, l.halfUnits, l.lineTotal);
+      stmt.insertItem.run(orderId, l.product.id, l.product.name, l.product.category, l.product.price_per_kg_paise, l.grams, l.lineTotal);
     }
     stmt.insertHistory.run(orderId, null, 'placed', '', 'customer', null, null, now);
     return { id: orderId, replayed: false };
   });
 
   function buildFilters({ status, q, from, to }) {
-    const where = [];
+    // Online orders that were never paid are not orders yet: the admin list
+    // leaves them out, like the dashboard and the butcher board.
+    const where = [VISIBLE];
     const params = [];
     if (status === 'active' || status === 'closed') {
       const group = status === 'active' ? ACTIVE : TERMINAL;
@@ -385,6 +419,7 @@ function createOrderService(db, config, logger, customers, payments) {
       const { id, replayed } = createTx.immediate(input, idempotencyKey, flags);
       const detail = loadOne(id);
       if (!replayed) logger.info('order placed', { orderId: id, items: detail.items.length });
+      if (!replayed && detail.row.payment_status === 'not_required') events?.emit('order:visible', id);
       return {
         replayed,
         order: customerDto(detail),

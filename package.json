@@ -14,6 +14,8 @@
     "init-db": "node --env-file-if-exists=.env scripts/init-db.js",
     "backup": "node --env-file-if-exists=.env scripts/backup.js",
     "verify-offsite": "node --env-file-if-exists=.env scripts/verify-offsite.js",
+    "deploy": "bash scripts/deploy.sh",
+    "set-secret": "bash scripts/set-secret.sh",
     "test": "node --test --test-concurrency=1 \"test/*.test.js\""
   },
   "dependencies": {
@@ -23,6 +25,7 @@
     "helmet": "^9.0.0",
     "multer": "^2.5.0",
     "pdfkit": "^0.21.0",
-    "sharp": "^0.35.6"
+    "sharp": "^0.35.6",
+    "web-push": "^4.0.0"
   }
 }

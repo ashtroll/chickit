@@ -29,8 +29,10 @@ function layout(config, page, factsObj) {
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
   <title>${page.title} | ${config.shopName}</title>
   <meta name="description" content="${page.description(config)}">
-  <meta name="theme-color" content="#F3F6F4">
-  <link rel="icon" href="/img/favicon.svg" type="image/svg+xml">
+  <meta name="theme-color" content="#FBF7EF">
+  <link rel="icon" href="/favicon.ico" sizes="48x48">
+  <link rel="icon" href="/img/favicon-64.png" type="image/png" sizes="64x64">
+  <link rel="apple-touch-icon" href="/img/apple-touch-icon.png">
   <link rel="preload" href="/fonts/bricolage-latin.woff2" as="font" type="font/woff2" crossorigin>
   <link rel="preload" href="/fonts/archivo-latin-wdth.woff2" as="font" type="font/woff2" crossorigin>
   <link rel="stylesheet" href="/css/app.css">
@@ -41,8 +43,8 @@ function layout(config, page, factsObj) {
   <header class="site-header">
     <div class="wrap site-header__inner">
       <a class="brand" href="/" aria-label="${config.shopName} home">
-        <span class="brand__mark" aria-hidden="true"></span>
-        <span class="brand__name">${config.shopName}</span>
+        <img class="brand__mark" src="/img/logo-96.png" srcset="/img/logo-96.png 96w, /img/logo-192.png 192w" sizes="40px" alt="" width="40" height="40">
+        <span class="brand__name" aria-hidden="true">Chickit</span>
       </a>
       <a class="btn btn--outline btn--sm" href="/">Back to the shop</a>
     </div>

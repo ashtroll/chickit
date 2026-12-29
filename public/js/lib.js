@@ -32,7 +32,22 @@ export const $ = (selector, root = document) => root.querySelector(selector);
 
 const inr = new Intl.NumberFormat('en-IN', { style: 'currency', currency: 'INR', maximumFractionDigits: 2, minimumFractionDigits: 0 });
 export const formatINR = (rupees) => inr.format(rupees);
-export const formatKg = (kg) => `${Number(kg).toLocaleString('en-IN', { maximumFractionDigits: 1 })} kg`;
+/** Weights under 1 kg read as grams ("250 g"); from 1 kg up as kilograms ("1.25 kg"). */
+export const formatKg = (kg) => {
+  const n = Number(kg);
+  if (n > 0 && n < 1) return `${Math.round(n * 1000)} g`;
+  return `${n.toLocaleString('en-IN', { maximumFractionDigits: 2 })} kg`;
+};
+
+/**
+ * What the customer ordered, in words: "Curry cut 1.5 kg, Whole chicken 500 g".
+ * Customers see this instead of the order number (which stays on receipts and
+ * staff screens). Long orders end with "+2 more".
+ */
+export function orderSummary(items = [], max = 3) {
+  const parts = items.map((i) => `${i.name} ${formatKg(i.quantityKg)}`);
+  return parts.length > max ? `${parts.slice(0, max).join(', ')} +${parts.length - max} more` : parts.join(', ');
+}
 
 const dateTime = new Intl.DateTimeFormat('en-IN', { timeZone: 'Asia/Kolkata', day: 'numeric', month: 'short', hour: 'numeric', minute: '2-digit' });
 const timeOnly = new Intl.DateTimeFormat('en-IN', { timeZone: 'Asia/Kolkata', hour: 'numeric', minute: '2-digit' });
@@ -67,6 +82,8 @@ export const JUST_PLACED_KEY = 'chickit.justPlaced';
 
 /** tel: link for a free-form shop phone number (keeps only digits and +). */
 export const telHref = (phone) => `tel:${phone.replace(/[^\d+]/g, '')}`;
+/** WhatsApp chat link; `intlDigits` is the number with country code and no "+" (e.g. 919876543210). */
+export const whatsappHref = (intlDigits, text = '') => `https://wa.me/${intlDigits}${text ? `?text=${encodeURIComponent(text)}` : ''}`;
 
 /** RFC 4122 v4 UUID; works on plain-HTTP LAN addresses where crypto.randomUUID is unavailable. */
 export function uuid() {

@@ -9,6 +9,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const sharp = require('sharp');
 const { writeImage } = require('../services/images');
+const { suggestedPricesPaise } = require('../lib/pricing');
 
 const SEED_IMAGE_DIR = path.join(__dirname, '..', '..', 'seed', 'images');
 
@@ -52,11 +53,16 @@ async function seedProducts(db, uploadsDir, logger) {
     for (const p of SEED_PRODUCTS) images.push(await prepareSeedImage(uploadsDir, p.image, logger));
     const now = Date.now();
     const insert = db.prepare(`
-      INSERT INTO products (name, category, description, price_per_kg_paise, image_filename, is_available,
-                            sort_order, availability_updated_at, availability_updated_by, created_at, updated_at)
-      VALUES (?, ?, ?, ?, ?, 1, ?, ?, 'system', ?, ?)`);
+      INSERT INTO products (name, category, description, price_per_kg_paise, price_250g_paise, price_500g_paise,
+                            price_750g_paise, image_filename, is_available, sort_order, availability_updated_at,
+                            availability_updated_by, created_at, updated_at)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?, 'system', ?, ?)`);
     db.transaction(() => {
-      SEED_PRODUCTS.forEach((p, i) => insert.run(p.name, p.category, p.description, p.price * 100, images[i], i + 1, now, now, now));
+      SEED_PRODUCTS.forEach((p, i) => {
+        const set = suggestedPricesPaise(p.price * 100);
+        insert.run(p.name, p.category, p.description, p.price * 100, set.price250gPaise, set.price500gPaise, set.price750gPaise,
+          images[i], i + 1, now, now, now);
+      });
       markSeeded.run(String(now));
     })();
     logger?.info('catalogue seeded', { products: SEED_PRODUCTS.length });

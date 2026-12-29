@@ -3,7 +3,8 @@
  * Product catalogue. Availability is a daily on/off flag set by the butcher,
  * not a stock quantity.
  */
-const { notFound, conflict } = require('../lib/errors');
+const { notFound, conflict, badRequest } = require('../lib/errors');
+const { setPricesOf, suggestedPricesPaise } = require('../lib/pricing');
 const { deleteImageIfUnreferenced, discardImage } = require('./images');
 
 /** Plain fields an update may change: input key -> column. */
@@ -12,7 +13,32 @@ const UPDATABLE_COLUMNS = Object.freeze({
   category: 'category',
   description: 'description',
   pricePerKgPaise: 'price_per_kg_paise',
+  price250gPaise: 'price_250g_paise',
+  price500gPaise: 'price_500g_paise',
+  price750gPaise: 'price_750g_paise',
 });
+
+/**
+ * A bigger pack must never cost less than a smaller one: checked on the
+ * prices as they will be saved (partial updates merged with the stored row).
+ */
+function assertPricesRise(prices) {
+  const steps = [
+    ['price250g', '250 g', prices[250]],
+    ['price500g', '500 g', prices[500]],
+    ['price750g', '750 g', prices[750]],
+    ['pricePerKg', '1 kg', prices[1000]],
+  ];
+  for (let i = 1; i < steps.length; i++) {
+    const [field, label, paise] = steps[i];
+    const [, prevLabel, prevPaise] = steps[i - 1];
+    if (paise < prevPaise) {
+      throw badRequest(`The ${label} price cannot be lower than the ${prevLabel} price.`, {
+        [field]: `Must be at least the ${prevLabel} price.`,
+      });
+    }
+  }
+}
 
 function toProductDto(row) {
   return {
@@ -21,6 +47,8 @@ function toProductDto(row) {
     category: row.category,
     description: row.description,
     pricePerKg: row.price_per_kg_paise / 100,
+    // Set prices in rupees by weight in grams; above 1 kg the price is pricePerKg x kg.
+    prices: Object.fromEntries(Object.entries(setPricesOf(row)).map(([grams, paise]) => [grams, paise / 100])),
     imageUrl: row.image_filename ? `/uploads/${row.image_filename}` : null,
     isAvailable: row.is_available === 1,
     updatedAt: row.updated_at,
@@ -33,10 +61,11 @@ function createProductService(db, uploadsDir, logger) {
   const nameTaken = db.prepare('SELECT id FROM products WHERE name = ? AND id != ?');
   const maxSort = db.prepare('SELECT COALESCE(MAX(sort_order), 0) FROM products').pluck();
   const insert = db.prepare(`
-    INSERT INTO products (name, category, description, price_per_kg_paise, image_filename, is_available,
-                          sort_order, availability_updated_at, availability_updated_by, created_at, updated_at)
-    VALUES (@name, @category, @description, @pricePerKgPaise, @imageFilename, @isAvailable,
-            @sortOrder, @now, @actor, @now, @now)`);
+    INSERT INTO products (name, category, description, price_per_kg_paise, price_250g_paise, price_500g_paise,
+                          price_750g_paise, image_filename, is_available, sort_order, availability_updated_at,
+                          availability_updated_by, created_at, updated_at)
+    VALUES (@name, @category, @description, @pricePerKgPaise, @price250gPaise, @price500gPaise,
+            @price750gPaise, @imageFilename, @isAvailable, @sortOrder, @now, @actor, @now, @now)`);
   const remove = db.prepare('DELETE FROM products WHERE id = ?');
   const setAvailability = db.prepare(
     `UPDATE products SET is_available = ?, availability_updated_at = ?, availability_updated_by = ?, updated_at = ?
@@ -68,11 +97,19 @@ function createProductService(db, uploadsDir, logger) {
     create(input, imageFilename, actor) {
       try {
         assertNameFree(input.name);
+        const suggested = suggestedPricesPaise(input.pricePerKgPaise);
+        const set = {
+          price250gPaise: input.price250gPaise ?? suggested.price250gPaise,
+          price500gPaise: input.price500gPaise ?? suggested.price500gPaise,
+          price750gPaise: input.price750gPaise ?? suggested.price750gPaise,
+        };
+        assertPricesRise({ 250: set.price250gPaise, 500: set.price500gPaise, 750: set.price750gPaise, 1000: input.pricePerKgPaise });
         const info = insert.run({
           name: input.name,
           category: input.category,
           description: input.description || '',
           pricePerKgPaise: input.pricePerKgPaise,
+          ...set,
           imageFilename: imageFilename || null,
           isAvailable: input.isAvailable === false ? 0 : 1,
           sortOrder: maxSort.get() + 1,
@@ -92,6 +129,13 @@ function createProductService(db, uploadsDir, logger) {
         db.transaction(() => {
           const row = requireProduct(id);
           if (input.name !== undefined) assertNameFree(input.name, id);
+          const stored = setPricesOf(row);
+          assertPricesRise({
+            250: input.price250gPaise ?? stored[250],
+            500: input.price500gPaise ?? stored[500],
+            750: input.price750gPaise ?? stored[750],
+            1000: input.pricePerKgPaise ?? stored[1000],
+          });
           const fields = [];
           const params = { id, now: Date.now(), actor };
           for (const [key, column] of Object.entries(UPDATABLE_COLUMNS)) {

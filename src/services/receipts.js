@@ -47,7 +47,7 @@ const CUSTOMER_STATUS = {
 
 const money = new Intl.NumberFormat('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
 const rs = (paise) => `Rs. ${money.format(paise / 100)}`;
-const kg = (halfKg) => `${(halfKg / 2).toLocaleString('en-IN', { maximumFractionDigits: 1 })} kg`;
+const kg = (grams) => (grams < 1000 ? `${grams} g` : `${(grams / 1000).toLocaleString('en-IN', { maximumFractionDigits: 2 })} kg`);
 const istFormat = new Intl.DateTimeFormat('en-IN', {
   timeZone: 'Asia/Kolkata',
   day: '2-digit',
@@ -246,9 +246,9 @@ function renderReceipt(order, copy, shop, { now = Date.now(), compress = true } 
   // ---------- Items ----------
   const cols = [
     { key: 'n', label: '#', x: PAGE.left, w: 22, align: 'left' },
-    { key: 'name', label: 'Item', x: PAGE.left + 22, w: 238, align: 'left' },
-    { key: 'qty', label: 'Qty', x: PAGE.left + 260, w: 60, align: 'right' },
-    { key: 'rate', label: 'Rate / kg', x: PAGE.left + 320, w: 80, align: 'right' },
+    { key: 'name', label: 'Item', x: PAGE.left + 22, w: 218, align: 'left' },
+    { key: 'qty', label: 'Qty', x: PAGE.left + 240, w: 60, align: 'right' },
+    { key: 'rate', label: 'Rate', x: PAGE.left + 300, w: 100, align: 'right' },
     { key: 'amount', label: 'Amount', x: PAGE.left + 400, w: width - 400, align: 'right' },
   ];
   function tableHeader() {
@@ -268,8 +268,9 @@ function renderReceipt(order, copy, shop, { now = Date.now(), compress = true } 
     const cells = {
       n: String(i + 1),
       name: item.category ? `${item.product_name}\n${item.category}` : item.product_name,
-      qty: kg(item.quantity_half_kg),
-      rate: rs(item.price_per_kg_paise),
+      qty: kg(item.quantity_grams),
+      // Up to 1 kg each weight has its own set price; above that it is the 1 kg rate times the weight.
+      rate: item.quantity_grams <= 1000 ? 'Set price' : `${rs(item.price_per_kg_paise)}/kg`,
       amount: rs(item.line_total_paise),
     };
     doc.font('Helvetica').fontSize(10);

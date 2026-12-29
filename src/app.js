@@ -4,6 +4,7 @@
  * create isolated instances with their own DATA_DIR.
  */
 const path = require('node:path');
+const { EventEmitter } = require('node:events');
 const express = require('express');
 const { openDatabase } = require('./db');
 const { seedProducts } = require('./db/seed');
@@ -17,31 +18,51 @@ const { createSmsSender } = require('./services/sms');
 const { createPaymentService } = require('./services/payments');
 const { createRiderService } = require('./services/riders');
 const { createDeliveryService } = require('./services/delivery');
+const { createZoneService } = require('./services/zones');
+const { createPushService } = require('./services/push');
+const { createOrderingService } = require('./services/ordering');
 const { createAuth } = require('./middleware/auth');
 const { securityHeaders, corsAndOriginGuard } = require('./middleware/security');
 const { requestLogger, apiNotFound, errorHandler } = require('./middleware/errors');
 const { createApiRouter } = require('./routes');
 const { createPolicyRouter } = require('./policies');
+const { createSeoRouter } = require('./seo');
+const { createMapFrameRouter } = require('./mapframe');
 
 const PUBLIC_DIR = path.join(__dirname, '..', 'public');
 
-async function createApp(config, { logger = createLogger(config.logLevel), fetchImpl = fetch } = {}) {
+/**
+ * Options for tests: fetchImpl (Razorpay calls), pushSender (web-push stand-in),
+ * clock (returns the current time in ms; ordering hours use it).
+ */
+async function createApp(config, { logger = createLogger(config.logLevel), fetchImpl = fetch, pushSender, clock = Date.now } = {}) {
   const { db, uploadsDir } = openDatabase(config.dataDir, logger);
   if (config.seedDemoProducts) await seedProducts(db, uploadsDir, logger);
 
+  // 'order:visible' fires when an order reaches the shop (placed on delivery, or paid online).
+  const events = new EventEmitter();
+  const push = createPushService(db, config, logger, pushSender ? { sender: pushSender } : {});
+  events.on('order:visible', (orderId) => {
+    push.newOrder(orderId).catch((err) => logger.error('new-order push failed', { message: err.message }));
+  });
+
   const customers = createCustomerService(db, logger);
-  const payments = createPaymentService(db, config, logger, { fetchImpl });
+  const payments = createPaymentService(db, config, logger, { fetchImpl, events });
+  const zones = createZoneService(db, logger);
   const services = {
     uploadsDir,
     sessions: createSessionService(db, config),
     products: createProductService(db, uploadsDir, logger),
     customers,
     payments,
-    orders: createOrderService(db, config, logger, customers, payments),
+    zones,
+    push,
+    ordering: createOrderingService(db, config, logger, { clock }),
+    orders: createOrderService(db, config, logger, customers, payments, zones, events),
     otp: createOtpService(db, config, createSmsSender(config, logger), logger),
     riders: createRiderService(db, logger),
   };
-  services.delivery = createDeliveryService(db, logger, services.orders, services.riders);
+  services.delivery = createDeliveryService(db, config, logger, services.orders, services.riders, zones);
   const auth = createAuth(services.sessions);
 
   const app = express();
@@ -91,7 +112,7 @@ async function createApp(config, { logger = createLogger(config.logLevel), fetch
     '/api',
     corsAndOriginGuard(config),
     express.json({ limit: '20kb', strict: true }),
-    createApiRouter({ config, services, auth }),
+    createApiRouter({ config, services, auth, clock }),
     apiNotFound,
   );
 
@@ -111,13 +132,18 @@ async function createApp(config, { logger = createLogger(config.logLevel), fetch
 
   // Refunds, delivery, privacy, terms and contact pages (server-rendered).
   app.use(createPolicyRouter(config));
+  app.use(createMapFrameRouter(config));
+  // robots.txt, sitemap.xml and the storefront page with its search-engine extras.
+  app.use(createSeoRouter(config, services));
 
   app.use(
     express.static(PUBLIC_DIR, {
       index: 'index.html',
       maxAge: config.isProduction ? '1h' : 0,
       setHeaders(res, filePath) {
-        if (filePath.endsWith('.html')) res.set('Cache-Control', 'no-cache');
+        // Pages, scripts and styles are re-checked on every visit (a cheap 304 when
+        // unchanged), so a deploy shows up at once and never mixes old and new code.
+        if (/\.(html|js|css)$/.test(filePath)) res.set('Cache-Control', 'no-cache');
         if (filePath.endsWith('.woff2')) res.set('Cache-Control', 'public, max-age=31536000, immutable');
       },
     }),

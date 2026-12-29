@@ -110,7 +110,7 @@ test('before pickup a rider sees the area and items only, never name, phone or a
   assert.equal(card.pincode, '560038');
   assert.equal(card.landmark, 'Opposite the temple');
   assert.equal(card.totalKg, 1);
-  assert.deepEqual(Object.keys(card).sort(), ['id', 'items', 'landmark', 'orderNumber', 'pincode', 'readyAt', 'totalKg']);
+  assert.deepEqual(Object.keys(card).sort(), ['cover', 'id', 'items', 'landmark', 'orderNumber', 'pincode', 'readyAt', 'totalKg', 'zone']);
   const text = JSON.stringify(res.body.data.ready);
   assert.ok(!text.includes('Private Person') && !text.includes('9812345678') && !text.includes('Lake View'));
 });
@@ -352,9 +352,15 @@ test('migration 4 keeps existing sessions, history and orders, and gives every o
                  payment_method, subtotal_paise, total_paise, created_at, updated_at)
                  VALUES ('CK-AAAAAA', 's', 'k', 'f', 'Old', '9876543210', 'Old address 123', 'cod', 100, 100, ?, ?)`).run(now, now);
     db3.prepare("INSERT INTO order_status_history (order_id, to_status, actor_role, created_at) VALUES (1, 'placed', 'customer', ?)").run(now);
+    db3.prepare("INSERT INTO products (name, category, price_per_kg_paise, created_at, updated_at) VALUES ('Curry cut', 'Curry', 26000, 1, 1)").run();
+    db3.prepare(`INSERT INTO order_items (order_id, product_id, product_name, category, price_per_kg_paise, quantity_half_kg, line_total_paise)
+                 VALUES (1, 1, 'Curry cut', 'Curry', 26000, 3, 39000)`).run();
 
     runMigrations(db3, null);
-    assert.deepEqual(db3.prepare('SELECT version FROM schema_migrations ORDER BY version').pluck().all(), [1, 2, 3, 4, 5, 6]);
+    assert.deepEqual(db3.prepare('SELECT version FROM schema_migrations ORDER BY version').pluck().all(), [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11]);
+    // Migration 10: half-kilos become grams, and products get set prices from their per-kg price.
+    assert.deepEqual(db3.prepare('SELECT quantity_grams, line_total_paise FROM order_items').get(), { quantity_grams: 1500, line_total_paise: 39000 });
+    assert.deepEqual(db3.prepare('SELECT price_250g_paise AS a, price_500g_paise AS b, price_750g_paise AS c FROM products').get(), { a: 6500, b: 13000, c: 19500 });
     assert.equal(db3.prepare('SELECT role FROM staff_sessions').pluck().get(), 'butcher');
     assert.equal(db3.prepare('SELECT COUNT(*) FROM order_status_history').pluck().get(), 1);
     assert.match(db3.prepare('SELECT delivery_code FROM orders').pluck().get(), /^\d{4}$/);

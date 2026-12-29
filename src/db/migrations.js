@@ -4,8 +4,8 @@
  * deployed; add a new one instead. Each migration runs inside a transaction
  * and is recorded in schema_migrations.
  *
- * Money is stored as integer paise and quantities as integer half-kilograms,
- * so no floating-point arithmetic ever touches an order total.
+ * Money is stored as integer paise and quantities as integer grams (250 g
+ * steps), so no floating-point arithmetic ever touches an order total.
  * Timestamps are UTC epoch milliseconds.
  */
 const MIGRATIONS = [
@@ -345,6 +345,137 @@ const MIGRATIONS = [
     // the record stays so order totals still add up, without name or phone.
     sql: `
       ALTER TABLE customers ADD COLUMN erased_at INTEGER;
+    `,
+  },
+  {
+    version: 7,
+    name: 'delivery zones and rider trips',
+    // Zones are named groups of neighbourhoods. The customer picks their
+    // neighbourhood at checkout; the order keeps the zone and the name as typed
+    // then. A trip is the set of orders one rider takes out together.
+    sql: `
+      CREATE TABLE zones (
+        id          INTEGER PRIMARY KEY,
+        name        TEXT    NOT NULL COLLATE NOCASE UNIQUE,
+        color       TEXT    NOT NULL,
+        is_active   INTEGER NOT NULL DEFAULT 1 CHECK (is_active IN (0, 1)),
+        created_at  INTEGER NOT NULL,
+        updated_at  INTEGER NOT NULL
+      );
+
+      -- Each neighbourhood belongs to exactly one zone.
+      CREATE TABLE zone_areas (
+        id          INTEGER PRIMARY KEY,
+        zone_id     INTEGER NOT NULL REFERENCES zones (id) ON DELETE CASCADE,
+        name        TEXT    NOT NULL COLLATE NOCASE UNIQUE,
+        created_at  INTEGER NOT NULL
+      );
+      CREATE INDEX idx_zone_areas_zone ON zone_areas (zone_id);
+
+      CREATE TABLE rider_trips (
+        id          INTEGER PRIMARY KEY,
+        rider_id    INTEGER NOT NULL REFERENCES riders (id),
+        zone_id     INTEGER REFERENCES zones (id),
+        started_at  INTEGER NOT NULL
+      );
+      CREATE INDEX idx_trips_rider ON rider_trips (rider_id, started_at);
+
+      -- Shop-wide settings the admin can change (for now: orders per trip).
+      CREATE TABLE shop_settings (
+        key         TEXT    PRIMARY KEY,
+        value       TEXT    NOT NULL,
+        updated_at  INTEGER NOT NULL
+      );
+
+      ALTER TABLE orders ADD COLUMN zone_id INTEGER REFERENCES zones (id);
+      ALTER TABLE orders ADD COLUMN area_name TEXT NOT NULL DEFAULT '';
+      ALTER TABLE orders ADD COLUMN trip_id INTEGER REFERENCES rider_trips (id);
+      CREATE INDEX idx_orders_zone ON orders (zone_id, created_at) WHERE zone_id IS NOT NULL;
+      CREATE INDEX idx_orders_trip ON orders (trip_id) WHERE trip_id IS NOT NULL;
+    `,
+  },
+  {
+    version: 8,
+    name: 'zone boundaries drawn on the map',
+    // Zones are now areas drawn on the map: the customer's door pin decides the
+    // zone, so customers no longer choose a neighbourhood from a list.
+    // boundary: JSON [[lat, lng], ...], the corners of the zone in order.
+    sql: `
+      ALTER TABLE zones ADD COLUMN boundary TEXT NOT NULL DEFAULT '[]';
+      DROP TABLE zone_areas;
+      ALTER TABLE orders DROP COLUMN area_name;
+    `,
+  },
+  {
+    version: 9,
+    name: 'riders assigned to zones',
+    // The zones each rider covers. A rider with no rows covers every zone.
+    sql: `
+      CREATE TABLE rider_zones (
+        rider_id INTEGER NOT NULL REFERENCES riders(id) ON DELETE CASCADE,
+        zone_id  INTEGER NOT NULL REFERENCES zones(id) ON DELETE CASCADE,
+        PRIMARY KEY (rider_id, zone_id)
+      ) WITHOUT ROWID;
+      CREATE INDEX idx_rider_zones_zone ON rider_zones (zone_id);
+    `,
+  },
+  {
+    version: 10,
+    name: 'weights in 250 g steps and set prices up to 1 kg',
+    // Customers can now buy 250 g, 500 g and 750 g. The admin sets those three
+    // prices by hand (price_per_kg_paise stays the 1 kg price and the rate above
+    // 1 kg). Existing products start from their per-kg price, rounded to whole
+    // rupees. Order lines move from half-kilograms to grams; the table is
+    // rebuilt because SQLite cannot change a CHECK constraint in place.
+    foreignKeysOff: true,
+    sql: `
+      ALTER TABLE products ADD COLUMN price_250g_paise INTEGER NOT NULL DEFAULT 0;
+      ALTER TABLE products ADD COLUMN price_500g_paise INTEGER NOT NULL DEFAULT 0;
+      ALTER TABLE products ADD COLUMN price_750g_paise INTEGER NOT NULL DEFAULT 0;
+      UPDATE products SET
+        price_250g_paise = MAX(100, CAST(ROUND(price_per_kg_paise * 0.25 / 100.0) AS INTEGER) * 100),
+        price_500g_paise = MAX(100, CAST(ROUND(price_per_kg_paise * 0.50 / 100.0) AS INTEGER) * 100),
+        price_750g_paise = MAX(100, CAST(ROUND(price_per_kg_paise * 0.75 / 100.0) AS INTEGER) * 100);
+
+      CREATE TABLE order_items_new (
+        id                  INTEGER PRIMARY KEY,
+        order_id            INTEGER NOT NULL REFERENCES orders (id) ON DELETE CASCADE,
+        product_id          INTEGER REFERENCES products (id) ON DELETE SET NULL,
+        product_name        TEXT    NOT NULL,
+        category            TEXT    NOT NULL,
+        price_per_kg_paise  INTEGER NOT NULL CHECK (price_per_kg_paise > 0),
+        quantity_grams      INTEGER NOT NULL CHECK (quantity_grams BETWEEN 250 AND 20000 AND quantity_grams % 250 = 0),
+        line_total_paise    INTEGER NOT NULL CHECK (line_total_paise > 0)
+      );
+      INSERT INTO order_items_new (id, order_id, product_id, product_name, category, price_per_kg_paise, quantity_grams, line_total_paise)
+        SELECT id, order_id, product_id, product_name, category, price_per_kg_paise, quantity_half_kg * 500, line_total_paise
+          FROM order_items;
+      DROP TABLE order_items;
+      ALTER TABLE order_items_new RENAME TO order_items;
+      CREATE INDEX idx_order_items_order ON order_items (order_id);
+      CREATE INDEX idx_order_items_product ON order_items (product_id);
+    `,
+  },
+  {
+    version: 11,
+    name: 'web push subscriptions for new-order alerts',
+    // One row per phone or browser that turned on alerts in the butcher panel.
+    // The endpoint is the push service address for that device; p256dh and auth
+    // are the device's public keys (the message is encrypted to them).
+    sql: `
+      CREATE TABLE push_subscriptions (
+        id               INTEGER PRIMARY KEY,
+        role             TEXT    NOT NULL CHECK (role IN ('butcher', 'admin')),
+        endpoint         TEXT    NOT NULL UNIQUE,
+        p256dh           TEXT    NOT NULL,
+        auth             TEXT    NOT NULL,
+        user_agent       TEXT    NOT NULL DEFAULT '',
+        created_at       INTEGER NOT NULL,
+        updated_at       INTEGER NOT NULL,
+        last_success_at  INTEGER,
+        failures         INTEGER NOT NULL DEFAULT 0
+      );
+      CREATE INDEX idx_push_role ON push_subscriptions (role);
     `,
   },
 ];

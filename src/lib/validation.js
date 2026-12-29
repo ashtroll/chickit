@@ -7,11 +7,13 @@
 const { badRequest } = require('./errors');
 const { isStatus, REQUIRES_REASON } = require('./orderStatus');
 const { ATTEMPT_REASONS } = require('./delivery');
+const { GRAM_STEP, MAX_ORDER_GRAMS } = require('./pricing');
 
 const PAYMENT_METHODS = Object.freeze(['online', 'cod', 'upi_on_delivery']);
 const MAX_ITEMS_PER_ORDER = 20;
-const MAX_HALF_KG_UNITS = 40; // 20 kg of any one product per order
 const MAX_PRICE_RUPEES = 100000;
+const MAX_ZONE_CORNERS = 200;
+const MAX_RIDER_ZONES = 50;
 
 /** Collapse whitespace and strip control characters from free text. */
 function cleanText(value) {
@@ -38,13 +40,13 @@ function normalizeIndianMobile(value) {
   return match ? match[1] : null;
 }
 
-/** Converts kilograms (0.5 kg steps) to an integer count of half-kilograms. */
-function kgToHalfUnits(value) {
+/** Converts kilograms (0.25 kg steps, up to the order limit) to whole grams. */
+function kgToGrams(value) {
   const kg = typeof value === 'string' && value.trim() !== '' ? Number(value) : value;
   if (typeof kg !== 'number' || !Number.isFinite(kg)) return null;
-  const units = kg * 2;
-  if (!Number.isInteger(units) || units < 1 || units > MAX_HALF_KG_UNITS) return null;
-  return units;
+  const grams = Math.round(kg * 1000);
+  if (Math.abs(kg * 1000 - grams) > 1e-6 || grams % GRAM_STEP !== 0 || grams < GRAM_STEP || grams > MAX_ORDER_GRAMS) return null;
+  return grams;
 }
 
 function parseId(value) {
@@ -95,7 +97,7 @@ function finish(errors, value) {
 }
 
 /** Validates a customer checkout request. Prices are never read from the client. */
-function validateOrderInput(body, { paymentMethods = PAYMENT_METHODS } = {}) {
+function validateOrderInput(body, { paymentMethods = PAYMENT_METHODS, bulkOrderPhone = '' } = {}) {
   assertObject(body);
   const errors = {};
   const customerName = requireText(errors, 'customerName', body.customerName, { min: 2, max: 80, label: 'Name' });
@@ -111,7 +113,7 @@ function validateOrderInput(body, { paymentMethods = PAYMENT_METHODS } = {}) {
     multiline: true,
   });
   const landmark = optionalText(errors, 'landmark', body.landmark, { max: 100, label: 'Landmark' });
-  const notes = optionalText(errors, 'notes', body.notes, { max: 200, label: 'Note', multiline: true });
+  const notes = optionalText(errors, 'notes', body.notes, { max: 300, label: 'Special instructions', multiline: true });
 
   let pincode = '';
   if (body.pincode !== undefined && body.pincode !== null && body.pincode !== '') {
@@ -138,15 +140,21 @@ function validateOrderInput(body, { paymentMethods = PAYMENT_METHODS } = {}) {
         return;
       }
       const productId = parseId(item.productId);
-      const halfUnits = kgToHalfUnits(item.quantityKg);
+      const grams = kgToGrams(item.quantityKg);
       if (!productId) errors[`items.${index}.productId`] = 'Invalid product.';
-      if (!halfUnits) {
-        errors[`items.${index}.quantityKg`] = 'Quantity must be between 0.5 kg and 20 kg, in 0.5 kg steps.';
+      if (!grams) {
+        errors[`items.${index}.quantityKg`] = `Quantity must be between 250 g and ${MAX_ORDER_GRAMS / 1000} kg, in 250 g steps.`;
       }
       if (productId && seen.has(productId)) errors[`items.${index}.productId`] = 'Each product may appear only once.';
       if (productId) seen.add(productId);
-      if (productId && halfUnits) items.push({ productId, halfUnits });
+      if (productId && grams) items.push({ productId, grams });
     });
+    // Big orders are arranged with the shop directly, not through the cart.
+    const totalGrams = items.reduce((sum, i) => sum + i.grams, 0);
+    if (totalGrams > MAX_ORDER_GRAMS) {
+      const call = bulkOrderPhone ? ` Call or WhatsApp ${bulkOrderPhone} for a bulk order.` : '';
+      errors.items = `Online orders are up to ${MAX_ORDER_GRAMS / 1000} kg.${call}`;
+    }
   }
 
   if (body.marketingConsent !== undefined && typeof body.marketingConsent !== 'boolean') {
@@ -222,6 +230,13 @@ function parseBoolean(value) {
   return null;
 }
 
+const PRICE_FIELDS = Object.freeze([
+  ['price250g', 'price250gPaise', 'The 250 g price'],
+  ['price500g', 'price500gPaise', 'The 500 g price'],
+  ['price750g', 'price750gPaise', 'The 750 g price'],
+  ['pricePerKg', 'pricePerKgPaise', 'The 1 kg price'],
+]);
+
 /** Validates admin product create/update form fields (multipart strings). */
 function validateProductInput(body, { partial = false } = {}) {
   assertObject(body);
@@ -236,13 +251,16 @@ function validateProductInput(body, { partial = false } = {}) {
   if (!partial || has('description')) {
     out.description = optionalText(errors, 'description', body.description, { max: 240, label: 'Description' });
   }
-  if (!partial || has('pricePerKg')) {
-    const raw = typeof body.pricePerKg === 'string' ? body.pricePerKg.trim() : body.pricePerKg;
+  // The four set prices: 250 g, 500 g, 750 g and 1 kg (also the rate above 1 kg).
+  // The 1 kg price is required on create; a smaller pack left out starts from it (see products.create).
+  for (const [field, key, label] of PRICE_FIELDS) {
+    if (!has(field) && (partial || field !== 'pricePerKg')) continue;
+    const raw = typeof body[field] === 'string' ? body[field].trim() : body[field];
     const price = typeof raw === 'string' && /^\d{1,6}$/.test(raw) ? Number(raw) : raw;
     if (!Number.isInteger(price) || price < 1 || price > MAX_PRICE_RUPEES) {
-      errors.pricePerKg = `Price must be a whole number of rupees between 1 and ${MAX_PRICE_RUPEES}.`;
+      errors[field] = `${label} must be a whole number of rupees between 1 and ${MAX_PRICE_RUPEES}.`;
     } else {
-      out.pricePerKgPaise = price * 100;
+      out[key] = price * 100;
     }
   }
   if (!partial || has('isAvailable')) {
@@ -304,8 +322,74 @@ function validateRiderInput(body, { partial = false } = {}) {
     if (v === null) errors.isActive = 'isActive must be true or false.';
     else out.isActive = v;
   }
+  // The zones this rider covers; an empty list means every zone.
+  if (has('zoneIds')) {
+    const ids = body.zoneIds;
+    if (!Array.isArray(ids) || ids.length > MAX_RIDER_ZONES || !ids.every((id) => Number.isSafeInteger(id) && id > 0)) {
+      errors.zoneIds = 'Choose the zones from the list.';
+    } else {
+      out.zoneIds = [...new Set(ids)];
+    }
+  }
   if (partial && !Object.keys(out).length && !Object.keys(errors).length) throw badRequest('Nothing to change.');
   return finish(errors, out);
+}
+
+/**
+ * Admin adds a zone (all fields) or edits one (partial). `boundary` is the
+ * zone drawn on the map: [[lat, lng], ...], at least 3 corners, all in India.
+ */
+function validateZoneInput(body, { partial = false, colors = [] } = {}) {
+  assertObject(body);
+  const errors = {};
+  const out = {};
+  const has = (k) => body[k] !== undefined;
+  if (!partial || has('name')) {
+    out.name = requireText(errors, 'name', body.name, { min: 2, max: 40, label: 'Zone name' });
+    if (out.name && !/\p{L}/u.test(out.name)) errors.name = 'Zone name must contain letters.';
+  }
+  if (!partial || has('color')) {
+    if (!colors.includes(body.color)) errors.color = 'Choose a colour.';
+    else out.color = body.color;
+  }
+  if (!partial || has('boundary')) {
+    const corners = Array.isArray(body.boundary) ? body.boundary : null;
+    const isNum = (n) => typeof n === 'number' && Number.isFinite(n);
+    const valid =
+      corners &&
+      corners.every((c) => Array.isArray(c) && c.length === 2 && isNum(c[0]) && isNum(c[1]) && c[0] >= 6 && c[0] <= 37.5 && c[1] >= 68 && c[1] <= 97.5);
+    if (!valid) errors.boundary = 'Draw the zone on the map.';
+    else if (corners.length < 3) errors.boundary = 'Tap at least 3 corners on the map to draw the zone.';
+    else if (corners.length > MAX_ZONE_CORNERS) errors.boundary = `A zone can have at most ${MAX_ZONE_CORNERS} corners.`;
+    else out.boundary = corners.map(([lat, lng]) => [Math.round(lat * 1e6) / 1e6, Math.round(lng * 1e6) / 1e6]);
+  }
+  if (partial && has('isActive')) {
+    const v = parseBoolean(body.isActive);
+    if (v === null) errors.isActive = 'isActive must be true or false.';
+    else out.isActive = v;
+  }
+  if (partial && !Object.keys(out).length && !Object.keys(errors).length) throw badRequest('Nothing to change.');
+  return finish(errors, out);
+}
+
+/** Shop settings the admin can change. */
+function validateSettings(body, { tripMax }) {
+  assertObject(body);
+  const n = typeof body.tripMaxOrders === 'string' ? Number(body.tripMaxOrders) : body.tripMaxOrders;
+  if (!Number.isInteger(n) || n < tripMax.min || n > tripMax.max) {
+    throw badRequest(`Orders per trip must be between ${tripMax.min} and ${tripMax.max}.`, { tripMaxOrders: 'Choose a number.' });
+  }
+  return { tripMaxOrders: n };
+}
+
+/** Rider takes several ready orders at once: { orderIds: [ids] }. */
+function validateTripPickup(body) {
+  assertObject(body);
+  const ids = Array.isArray(body.orderIds) ? body.orderIds.map(parseId) : [];
+  if (!ids.length || ids.length > 10 || ids.some((id) => !id) || new Set(ids).size !== ids.length) {
+    throw badRequest('Choose the orders to take.');
+  }
+  return ids;
 }
 
 function validateRiderLogin(body) {
@@ -344,7 +428,7 @@ function validateAttemptResolution(body) {
 module.exports = {
   cleanText,
   normalizeIndianMobile,
-  kgToHalfUnits,
+  kgToGrams,
   parseId,
   parseBoolean,
   validateOrderInput,
@@ -354,6 +438,9 @@ module.exports = {
   validateProductInput,
   validateStatusChange,
   validateRiderInput,
+  validateZoneInput,
+  validateSettings,
+  validateTripPickup,
   validateRiderLogin,
   validateDeliveryCode,
   validateAttempt,

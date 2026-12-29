@@ -30,7 +30,8 @@ function securityHeaders(config) {
         'img-src': ["'self'", 'data:', 'blob:', ...RAZORPAY.img, ...MAP_TILES],
         'font-src': ["'self'"],
         'connect-src': ["'self'", ...RAZORPAY.connect],
-        'frame-src': RAZORPAY.frame,
+        // 'self': the Google checkout map runs in its own page, /map-pick (src/mapframe.js).
+        'frame-src': ["'self'", ...RAZORPAY.frame],
         'object-src': ["'none'"],
         'frame-ancestors': ["'none'"],
         'form-action': ["'self'"],

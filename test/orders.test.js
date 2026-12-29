@@ -45,14 +45,52 @@ test('2. invalid mobile numbers are rejected', async () => {
   }
 });
 
-test('3. quantities must be 0.5 kg steps between 0.5 and 20 kg', async () => {
-  for (const quantityKg of [0, -1, 0.25, 0.75, 1.3, 20.5, 'abc', null, Infinity]) {
+test('3. quantities are 250 g steps, and an order is at most 10 kg', async () => {
+  for (const quantityKg of [0, -1, 0.1, 0.3, 1.3, 10.25, 20, 'abc', null, Infinity]) {
     const res = await t.placeOrder({ items: [{ productId: 2, quantityKg }] });
     assert.equal(res.status, 400, `quantity ${quantityKg}`);
     assert.ok(res.body.error.details['items.0.quantityKg']);
   }
-  const ok = await t.placeOrder({ items: [{ productId: 2, quantityKg: 20 }] });
-  assert.equal(ok.status, 201);
+  for (const quantityKg of [0.25, 0.75, 1.25, 10]) {
+    const ok = await t.placeOrder({ items: [{ productId: 2, quantityKg }] });
+    assert.equal(ok.status, 201, `quantity ${quantityKg}`);
+  }
+  // Several products adding up to more than 10 kg: ask for a bulk order, with the number to call.
+  const big = await t.placeOrder({ items: [{ productId: 2, quantityKg: 6 }, { productId: 3, quantityKg: 4.25 }] });
+  assert.equal(big.status, 400);
+  assert.match(big.body.error.details.items, /up to 10 kg.*7668837082/);
+  const cfg = await t.request('GET', '/api/config');
+  assert.equal(cfg.body.data.bulkOrderPhone, '7668837082');
+  assert.equal(cfg.body.data.maxOrderKg, 10);
+});
+
+test('3b. up to 1 kg each pack has its own price; above 1 kg the 1 kg rate per kg', async () => {
+  const admin = await t.login('admin');
+  const fd = new FormData();
+  for (const [k, v] of Object.entries({ price250g: '75', price500g: '140', price750g: '205', pricePerKg: '260' })) fd.set(k, v);
+  const saved = await fetch(`${t.base}/api/products/2`, { method: 'PUT', headers: { Authorization: `Bearer ${admin}` }, body: fd });
+  assert.equal(saved.status, 200, await saved.clone().text());
+  assert.deepEqual((await saved.json()).data.prices, { 250: 75, 500: 140, 750: 205, 1000: 260 });
+
+  const res = await t.placeOrder({
+    items: [
+      { productId: 2, quantityKg: 0.25 },
+      { productId: 3, quantityKg: 1.5 }, // 380 x 1.5
+    ],
+  });
+  assert.equal(res.status, 201);
+  assert.deepEqual(res.body.data.order.items.map((i) => [i.quantityKg, i.lineTotal]), [[0.25, 75], [1.5, 570]]);
+  for (const [kg, total] of [[0.5, 140], [0.75, 205], [1, 260], [1.25, 325]]) {
+    const one = await t.placeOrder({ items: [{ productId: 2, quantityKg: kg }] });
+    assert.equal(one.body.data.order.items[0].lineTotal, total, `${kg} kg`);
+  }
+
+  // A bigger pack can never be cheaper than a smaller one.
+  const bad = new FormData();
+  bad.set('price750g', '100');
+  const refused = await fetch(`${t.base}/api/products/2`, { method: 'PUT', headers: { Authorization: `Bearer ${admin}` }, body: bad });
+  assert.equal(refused.status, 400);
+  assert.ok((await refused.json()).error.details.price750g);
 });
 
 test('4. unavailable products are rejected at checkout', async () => {
