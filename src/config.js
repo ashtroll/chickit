@@ -63,6 +63,10 @@ function loadConfig(env = process.env) {
     // the shop, or the middle of the delivery area. Empty: the map of India.
     shopLat: env.SHOP_LAT ? Number(env.SHOP_LAT) : null,
     shopLng: env.SHOP_LNG ? Number(env.SHOP_LNG) : null,
+    // For search engines: the site's public address (canonical links, sitemap) and the city it serves.
+    publicUrl: (env.PUBLIC_URL || 'https://chickit.app').trim().replace(/\/+$/, ''),
+    shopCity: (env.SHOP_CITY || 'Bareilly').trim(),
+    shopRegion: (env.SHOP_REGION || 'Uttar Pradesh').trim(),
     // Google Maps for the checkout pin (satellite view shows rooftops). Empty:
     // the free OpenStreetMap picker. A browser key, restricted to this site.
     googleMapsKey: (env.GOOGLE_MAPS_KEY || '').trim(),
@@ -155,6 +159,7 @@ function loadConfig(env = process.env) {
   }
   if (config.deliveryArea.length > 300) problems.push('DELIVERY_AREA must be at most 300 characters');
   if (config.policiesUpdated && !/^\d{4}-\d{2}-\d{2}$/.test(config.policiesUpdated)) problems.push('POLICIES_UPDATED must be a date like 2026-12-11');
+  if (!/^https?:\/\/[^\s/?#]+$/.test(config.publicUrl)) problems.push('PUBLIC_URL must be the site address, e.g. https://chickit.app');
   if ((config.shopLat === null) !== (config.shopLng === null)) problems.push('Set both SHOP_LAT and SHOP_LNG, or neither');
   if (config.shopLat !== null && !(config.shopLat >= 6 && config.shopLat <= 37.5 && config.shopLng >= 68 && config.shopLng <= 97.5)) {
     problems.push('SHOP_LAT and SHOP_LNG must be a place in India, e.g. SHOP_LAT=28.3670 SHOP_LNG=79.4304');

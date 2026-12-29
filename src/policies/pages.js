@@ -327,7 +327,7 @@ const PAGES = [
     title: 'Contact and grievances',
     description: (c) => `How to reach ${c.shopName}, and how complaints are handled by our grievance officer.`,
     short: (c, f) => [
-      html`For anything about an order, ${f.reach}. Have your order number ready: it's at the top of your order page.`,
+      html`For anything about an order, ${f.reach}. Have your order number ready: it's on your receipt, which you can download from your order page.`,
       html`Complaints go to our grievance officer. We acknowledge them within <strong>48 hours</strong> and resolve them within <strong>one month</strong>.`,
     ],
     body: (c, f) => html`

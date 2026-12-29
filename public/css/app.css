@@ -334,6 +334,20 @@ p { margin: 0; }
 .bulk__actions { display: flex; flex-wrap: wrap; gap: 0.6rem; }
 .bulk .btn--outline { color: var(--ink); border-color: var(--ink); background: transparent; }
 .bulk .btn--outline:hover { background: var(--ink); color: var(--paper); }
+
+/* "Fresh chicken delivery in Bareilly": the shop's facts as plain questions, server-rendered for search */
+.local { display: grid; gap: 1.25rem; padding-top: 3rem; padding-bottom: 3.5rem; border-top: 1px solid var(--rule); }
+.local .eyebrow { color: var(--ink-soft); }
+.local__head .section-title { margin-top: 0.35rem; max-width: 14ch; }
+.local__list { margin: 0; display: grid; }
+.local__item { padding: 1.1rem 0; border-top: 1px solid var(--rule); }
+.local__item:first-child { border-top: 1.5px solid var(--ink); }
+.local__item dt { font-family: var(--font-display); font-weight: 700; font-stretch: 80%; font-size: 1.15rem; letter-spacing: -0.01em; }
+.local__item dd { margin: 0.35rem 0 0; color: var(--ink-soft); max-width: 62ch; }
+@media (min-width: 900px) {
+  .local { grid-template-columns: minmax(0, 5fr) minmax(0, 7fr); gap: 3rem; align-items: start; }
+  .local__head { position: sticky; top: calc(var(--header-h) + 1.5rem); }
+}
 @media (min-width: 900px) {
   .bulk__inner { grid-template-columns: 1fr auto; align-items: end; column-gap: 3rem; }
 }
@@ -578,7 +592,7 @@ p { margin: 0; }
 .quick-reasons .chip:hover { border-color: var(--ink); }
 
 /* ---------- Larger screens ---------- */
-.pre-line { white-space: pre-line; }
+.pre-line { white-space: pre-line; overflow-wrap: anywhere; } /* an address typed without spaces still wraps */
 .track a:not(.btn), .site-footer a { color: inherit; font-weight: 700; text-underline-offset: 4px; }
 
 /* Marketing consent (opt-in) and phone verification at checkout */
