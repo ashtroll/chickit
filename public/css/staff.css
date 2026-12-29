@@ -326,3 +326,59 @@
 .price-grid__cell { display: grid; gap: 0.3rem; align-content: start; min-width: 0; }
 .price-grid__cell label { font-size: 0.85rem; font-weight: 700; }
 .price-grid .link-btn { justify-self: start; }
+
+/* ---------- New-order ticket (drops down under the staff bar) ----------
+   An order docket sliding out of a counter printer: ink paper, the order
+   number lit in the scale's orange digits, a torn edge at the bottom. */
+.order-drop {
+  position: fixed; z-index: 60; top: 0; left: 50%; width: min(100% - 1.5rem, 460px);
+  transform: translate(-50%, -110%); transition: transform 0.38s var(--ease); pointer-events: none;
+  filter: drop-shadow(0 16px 28px rgba(23, 19, 16, 0.35));
+}
+.order-drop.is-open { transform: translate(-50%, 0.75rem); pointer-events: auto; }
+.order-drop__ticket {
+  background: var(--readout-bg); color: var(--paper-bright); border-radius: 0 0 var(--radius-lg) var(--radius-lg);
+  border-top: 5px solid var(--brand-red); padding: 1rem 1.1rem 1.15rem; display: grid; gap: 0.85rem;
+  -webkit-mask: linear-gradient(#000 0 0) top / 100% calc(100% - 8px) no-repeat, radial-gradient(circle 5px at 50% 100%, transparent 98%, #000) bottom / 14px 9px repeat-x;
+          mask: linear-gradient(#000 0 0) top / 100% calc(100% - 8px) no-repeat, radial-gradient(circle 5px at 50% 100%, transparent 98%, #000) bottom / 14px 9px repeat-x;
+  padding-bottom: calc(1.15rem + 8px);
+}
+.order-drop__head { display: flex; align-items: center; justify-content: space-between; gap: 1rem; }
+.order-drop__eyebrow {
+  margin: 0; font-size: 0.8rem; font-weight: 800; letter-spacing: 0.14em; text-transform: uppercase; color: var(--readout);
+  display: inline-flex; align-items: center; gap: 0.5rem;
+}
+.order-drop__eyebrow::before { content: ''; width: 0.6rem; height: 0.6rem; border-radius: 50%; background: var(--brand-red); animation: drop-blink 1s steps(2, start) infinite; }
+@keyframes drop-blink { to { visibility: hidden; } }
+.order-drop__close {
+  width: 2.5rem; height: 2.5rem; margin: -0.4rem -0.4rem -0.4rem 0; border: 0; border-radius: var(--radius); background: transparent;
+  color: var(--paper-bright); font-size: 1.7rem; line-height: 1; cursor: pointer;
+}
+.order-drop__close:hover { background: rgba(255, 255, 255, 0.12); }
+.order-drop__close:focus-visible, .order-drop .btn:focus-visible, .order-drop .link-btn:focus-visible { outline: none; box-shadow: 0 0 0 2px var(--readout-bg), 0 0 0 4px var(--readout); }
+.order-drop__body { display: grid; gap: 0.2rem; }
+.order-drop__body p { margin: 0; }
+.order-drop__num {
+  font-family: var(--font); font-stretch: 62%; font-weight: 600; font-size: 2.3rem; line-height: 1; letter-spacing: 0.08em;
+  color: var(--readout); font-variant-numeric: tabular-nums;
+}
+.order-drop__name { font-family: var(--font-display); font-weight: 700; font-stretch: 80%; font-size: 1.45rem; line-height: 1.15; margin-top: 0.35rem !important; }
+.order-drop__items { color: rgba(255, 255, 255, 0.88); }
+.order-drop__meta { color: rgba(255, 255, 255, 0.7); font-size: 0.92rem; }
+.order-drop__note { margin-top: 0.45rem !important; padding: 0.5rem 0.65rem; border-left: 3px solid var(--readout); background: rgba(244, 156, 9, 0.12); font-size: 0.95rem; }
+.order-drop__actions { display: grid; grid-template-columns: 1fr 1fr; gap: 0.6rem; }
+.order-drop__actions .btn { white-space: nowrap; padding-inline: 0.75rem; }
+.order-drop__actions .btn { min-height: 3rem; }
+.order-drop .btn--outline { background: transparent; color: var(--paper-bright); border-color: rgba(255, 255, 255, 0.7); }
+.order-drop .btn--outline:hover { background: rgba(255, 255, 255, 0.1); }
+.order-drop__more { list-style: none; margin: 0; padding: 0.7rem 0 0; border-top: 1px dashed rgba(255, 255, 255, 0.25); display: grid; gap: 0.35rem; font-size: 0.92rem; color: rgba(255, 255, 255, 0.7); }
+.order-drop__more .link-btn { color: var(--paper-bright); text-align: left; }
+@media (min-width: 900px) {
+  /* Below the staff bar, so its buttons stay usable. */
+  .order-drop { top: 3.65rem; left: auto; right: 1.25rem; transform: translate(0, calc(-100% - 4rem)); }
+  .order-drop.is-open { transform: translate(0, 0.5rem); }
+}
+@media (prefers-reduced-motion: reduce) {
+  .order-drop { transition: none; }
+  .order-drop__eyebrow::before { animation: none; }
+}

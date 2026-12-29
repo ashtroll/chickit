@@ -1,5 +1,5 @@
 // Order confirmation + live tracking (#track/<token>). Polls every 5 s until the order is closed.
-import { el, $, api, formatINR, formatKg, formatTime, formatDateTime, createPoller, toast, withBusy, PAYMENT_LABELS, JUST_PLACED_KEY, telHref } from './lib.js';
+import { el, $, api, formatINR, formatKg, formatTime, formatDateTime, createPoller, toast, withBusy, PAYMENT_LABELS, JUST_PLACED_KEY, telHref, orderSummary } from './lib.js';
 import { payForOrder } from './pay.js';
 
 const STAGES = [
@@ -157,7 +157,7 @@ function heading(order, isNew) {
   if (awaitingPayment(order)) return 'Complete your payment';
   if (order.stage === 'cancelled') return 'This order was cancelled';
   if (order.stage === 'delivered') return 'Delivered. Thank you!';
-  return isNew ? 'Order placed!' : `Order ${order.orderNumber}`;
+  return isNew ? 'Order placed!' : 'Your order';
 }
 
 function trackingLinkBox(link) {
@@ -201,7 +201,8 @@ function render(order, token, shopPhone) {
   const parts = [
     isNew && order.stage === 'placed' && !unpaid ? el('p', { class: 'track__eyebrow' }, 'We have received your order') : null,
     el('h1', { class: 'track__title' }, heading(order, isNew)),
-    el('p', { class: 'track__meta' }, `Order ${order.orderNumber}, placed ${formatDateTime(order.createdAt)}`),
+    // The customer sees what they ordered; the order number is on the receipt.
+    el('p', { class: 'track__meta' }, el('span', { class: 'track__summary' }, orderSummary(order.items)), `Placed ${formatDateTime(order.createdAt)}`),
     order.stage === 'cancelled'
       ? el('div', { class: 'notice notice--warn track__section' }, cancelText)
       : null,

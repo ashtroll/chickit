@@ -3,11 +3,12 @@
  * All /api routes. Authorization summary:
  *   public    : GET /api/config, GET /api/products, POST /api/otp/send, POST /api/otp/verify, POST /api/orders,
  *               GET /api/orders/:trackingToken[/receipt], POST /api/orders/:trackingToken/marketing,
- *               POST /api/orders/:trackingToken/pay, POST /api/orders/:trackingToken/payment/confirm
+ *               POST /api/orders/:trackingToken/pay, POST /api/orders/:trackingToken/payment/confirm,
+ *               POST /api/orders/:trackingToken/payment/cancel
  *   webhook   : POST /api/payments/razorpay/webhook (signed by Razorpay; mounted in app.js)
  *   any staff : POST /api/logout, GET /api/session (riders too)
  *   rider     : POST /api/rider/login (public, rate-limited), /api/rider/* (own deliveries only)
- *   butcher+  : /api/staff/*   (admins may also use these), including order receipts
+ *   butcher+  : /api/staff/*   (admins may also use these), including order receipts and push alerts
  *   admin     : POST/PUT/DELETE /api/products, /api/admin/* (including customers, erasure, riders, zones, settings and audience exports)
  */
 const express = require('express');
@@ -35,6 +36,7 @@ const {
 } = require('../lib/validation');
 const { TRIP_MAX_RANGE } = require('../services/zones');
 const { MAX_ORDER_GRAMS } = require('../lib/pricing');
+const { orderingStatus, closedMessage } = require('../lib/hours');
 const { productImageUpload } = require('../middleware/upload');
 const { storeUploadedImage } = require('../services/images');
 const { ROLES } = require('../services/sessions');
@@ -84,8 +86,8 @@ async function sendReceipt(res, config, order, copy) {
   res.end(pdf);
 }
 
-function createApiRouter({ config, services, auth }) {
-  const { sessions, products, orders, otp, customers, payments, riders, delivery, zones } = services;
+function createApiRouter({ config, services, auth, clock = Date.now }) {
+  const { sessions, products, orders, otp, customers, payments, riders, delivery, zones, push } = services;
   const router = express.Router();
   const staffOnly = auth.requireRole('butcher', 'admin');
   const adminOnly = auth.requireRole('admin');
@@ -131,6 +133,9 @@ function createApiRouter({ config, services, auth }) {
         mapProvider: config.googleMapsKey ? 'google' : 'osm',
         // Outlines of the zones the shop delivers to (no names). Empty: zones are not in use.
         deliveryArea: zones.deliveryArea(),
+        // Orders are taken only inside these hours (India time).
+        orderHours: orderingStatus(config.orderHours, clock()),
+        serverTime: clock(),
       },
     });
   });
@@ -152,6 +157,12 @@ function createApiRouter({ config, services, auth }) {
       const otpNeeded = config.otpFor === 'all' || (config.otpFor === 'cod' && input.paymentMethod !== 'online');
       if (otpNeeded && !phoneVerified && !orders.hasIdempotencyKey(idempotencyKey)) {
         throw new AppError(403, 'PHONE_NOT_VERIFIED', `Please verify your mobile number with the code we send by ${config.otpChannel === 'whatsapp' ? 'WhatsApp' : 'SMS'}.`);
+      }
+      // Closed for the night: no new orders. A retry of an order created just
+      // before closing still gets its original answer.
+      const hours = orderingStatus(config.orderHours, clock());
+      if (!hours.isOpen && !orders.hasIdempotencyKey(idempotencyKey)) {
+        throw new AppError(409, 'SHOP_CLOSED', closedMessage(config.orderHours), { opensAt: hours.opensAt });
       }
       const result = orders.create(input, idempotencyKey, { phoneVerified });
       if (result.order.paymentStatus === 'pending') {
@@ -193,6 +204,17 @@ function createApiRouter({ config, services, auth }) {
         simulated: body.simulated === true,
       });
       res.json({ data: orders.getByTrackingToken(req.params.trackingToken) });
+    }),
+  );
+
+  // The customer closed the payment window without paying: cancel the order so
+  // it never looks placed. Answers { result: 'cancelled' | 'paid' }.
+  router.post(
+    '/orders/:trackingToken/payment/cancel',
+    payLimiter,
+    handle((req, res) => {
+      const result = payments.abandon(orders.idForTrackingToken(req.params.trackingToken));
+      res.json({ data: { result } });
     }),
   );
 
@@ -334,6 +356,36 @@ function createApiRouter({ config, services, auth }) {
   );
 
   // ---------- Butcher (and admin) ----------
+  // New-order alerts on this phone, even when the panel is closed (Web Push).
+  router.get('/staff/push/key', staffOnly, (_req, res) => {
+    res.json({ data: { publicKey: push.publicKey() } });
+  });
+
+  router.post(
+    '/staff/push/subscribe',
+    staffOnly,
+    handle((req, res) => {
+      res.json({ data: push.subscribe('butcher', req.body, req.get('user-agent')) });
+    }),
+  );
+
+  router.post(
+    '/staff/push/unsubscribe',
+    staffOnly,
+    handle((req, res) => {
+      res.json({ data: push.unsubscribe(req.body) });
+    }),
+  );
+
+  router.post(
+    '/staff/push/test',
+    staffOnly,
+    limiter(60 * 1000, 5, 'Wait a minute before sending another test.'),
+    handle(async (_req, res) => {
+      res.json({ data: { delivered: await push.test('butcher') } });
+    }),
+  );
+
   router.get(
     '/staff/orders',
     staffOnly,

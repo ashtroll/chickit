@@ -14,7 +14,7 @@ const { createLogger } = require('../src/lib/logger');
 
 const PASSWORDS = { butcher: 'butcher-test-password', admin: 'admin-test-password' };
 
-async function startServer(env = {}, { fetchImpl } = {}) {
+async function startServer(env = {}, { fetchImpl, pushSender, clock } = {}) {
   const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'chickit-test-'));
   const config = loadConfig({
     NODE_ENV: 'test',
@@ -29,9 +29,16 @@ async function startServer(env = {}, { fetchImpl } = {}) {
     PAYMENT_METHODS: 'online,cod,upi_on_delivery',
     // The cash-on-delivery limit has its own tests (checkout-options.test.js).
     COD_MAX_ORDER: '0',
+    // Open all day, so tests pass at any hour; hours.test.js covers closing time.
+    ORDER_HOURS: '00:00-24:00',
     ...env,
   });
-  const { app, db, services, stop } = await createApp(config, { logger: createLogger('silent'), ...(fetchImpl ? { fetchImpl } : {}) });
+  const { app, db, services, stop } = await createApp(config, {
+    logger: createLogger('silent'),
+    ...(fetchImpl ? { fetchImpl } : {}),
+    ...(pushSender ? { pushSender } : {}),
+    ...(clock ? { clock } : {}),
+  });
   const server = await new Promise((resolve) => {
     const s = app.listen(0, '127.0.0.1', () => resolve(s));
   });

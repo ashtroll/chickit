@@ -1,8 +1,10 @@
-// Butcher panel (#butcher): live incoming orders with sound alerts, the order
-// workflow (riders pick up Ready orders in the rider panel), failed-delivery
-// decisions, and today's stock toggles.
+// Butcher panel (#butcher): live incoming orders with a ring and a drop-down
+// ticket for each new one, phone alerts when the panel is closed (Web Push), the
+// order workflow (riders pick up Ready orders in the rider panel),
+// failed-delivery decisions, and today's stock toggles.
 import { el, $, formatINR, formatKg, formatDateTime, timeAgo, createPoller, toast, confirmDialog, withBusy, paymentSummary } from './lib.js';
 import { createAlerts } from './alerts.js';
+import { pushAvailability, currentSubscription, enablePush, resyncPush, disablePush } from './push.js';
 import {
   getToken,
   staffApi,
@@ -41,7 +43,7 @@ const FILTERS = [
     id: 'new',
     label: 'New',
     match: isPlaced,
-    empty: 'No new orders right now. This page checks every 5 seconds and will beep when one arrives.',
+    empty: 'No new orders right now. This page checks every 5 seconds and rings when one arrives.',
   },
   {
     id: 'progress',
@@ -70,6 +72,11 @@ let freshIds = new Set();
 let seenDecisions = null; // keys of failed deliveries already announced (null until the first poll)
 let tabs = null;
 let products = [];
+let dropIds = []; // new orders shown in the drop-down ticket until the butcher acts on them
+let ringTimer = null;
+let ringStartedAt = 0;
+const RING_EVERY_MS = 20 * 1000; // ring again while a new order is unanswered…
+const RING_FOR_MS = 5 * 60 * 1000; // …for up to five minutes
 
 // ---------------- Sound ----------------
 const sound = createAlerts(SOUND_KEY);
@@ -82,8 +89,10 @@ const sound = createAlerts(SOUND_KEY);
  * (online orders get one only once paid).
  */
 function detectNewOrders(latestSeq) {
-  const stored = Number(localStorage.getItem(LAST_SEEN_KEY));
-  if (!Number.isInteger(stored) || stored <= 0 || stored > latestSeq) {
+  // 0 is a real position (the board had no orders yet), so the first ever order rings too.
+  const raw = localStorage.getItem(LAST_SEEN_KEY);
+  const stored = raw === null || raw === '' ? NaN : Number(raw);
+  if (!Number.isInteger(stored) || stored < 0 || stored > latestSeq) {
     localStorage.setItem(LAST_SEEN_KEY, String(latestSeq)); // first run: baseline, no alert
     return;
   }
@@ -91,9 +100,192 @@ function detectNewOrders(latestSeq) {
   localStorage.setItem(LAST_SEEN_KEY, String(latestSeq));
   if (!arrived.length) return;
   arrived.forEach((o) => freshIds.add(o.id));
-  sound.alert();
-  toast(arrived.length === 1 ? `New order ${arrived[0].orderNumber} from ${arrived[0].customerName}` : `${arrived.length} new orders`, 'success', 6000);
-  if (view.tab === 'orders' && view.filter !== 'new') toast('Open the New tab to accept it.', 'info');
+  dropIds = [...arrived.map((o) => o.id).reverse(), ...dropIds.filter((id) => !arrived.some((o) => o.id === id))];
+  renderDrop();
+  sound.ring();
+  startRinging();
+}
+
+// ---------------- Drop-down ticket ----------------
+/** Orders still waiting in the ticket: new, and not yet accepted or rejected anywhere. */
+function dropOrders() {
+  dropIds = dropIds.filter((id) => orders.some((o) => o.id === id && isPlaced(o)));
+  return dropIds.map((id) => orders.find((o) => o.id === id));
+}
+
+function startRinging() {
+  ringStartedAt = Date.now();
+  clearInterval(ringTimer);
+  ringTimer = setInterval(() => {
+    if (!dropOrders().length || Date.now() - ringStartedAt > RING_FOR_MS) return stopRinging();
+    sound.ring();
+  }, RING_EVERY_MS);
+}
+
+function stopRinging() {
+  clearInterval(ringTimer);
+  ringTimer = null;
+}
+
+function closeDrop() {
+  dropIds = [];
+  stopRinging();
+  renderDrop();
+}
+
+function showOrder(order) {
+  closeDrop();
+  view.filter = 'new';
+  if (view.tab !== 'orders') tabs.select('orders');
+  else renderOrders();
+  const card = document.getElementById(`o-${order.id}`)?.closest('.order-card');
+  card?.scrollIntoView({ block: 'start', behavior: matchMedia('(prefers-reduced-motion: reduce)').matches ? 'auto' : 'smooth' });
+  card?.querySelector('[data-focus-key^="next-"]')?.focus({ preventScroll: true });
+}
+
+const itemsText = (order) => {
+  const parts = order.items.map((i) => `${i.name} ${formatKg(i.quantityKg)}`);
+  return parts.length > 3 ? `${parts.slice(0, 3).join(', ')} +${parts.length - 3} more` : parts.join(', ');
+};
+
+function renderDrop() {
+  let host = document.getElementById('order-drop');
+  const list = active ? dropOrders() : [];
+  if (!list.length) {
+    if (host) {
+      host.classList.remove('is-open');
+      host.setAttribute('aria-hidden', 'true');
+      host.inert = true;
+    }
+    stopRinging();
+    return;
+  }
+  if (!host) {
+    host = el('section', { id: 'order-drop', class: 'order-drop', role: 'alert', 'aria-label': 'New order' });
+    document.getElementById('view-staff').append(host);
+  }
+  const [first, ...rest] = list;
+  host.replaceChildren(
+    el(
+      'div',
+      { class: 'order-drop__ticket' },
+      el(
+        'header',
+        { class: 'order-drop__head' },
+        el('p', { class: 'order-drop__eyebrow' }, list.length > 1 ? `${list.length} new orders` : 'New order'),
+        el('button', { type: 'button', class: 'order-drop__close', 'aria-label': 'Close the new order alert', onclick: closeDrop }, '×'),
+      ),
+      el(
+        'div',
+        { class: 'order-drop__body' },
+        el('p', { class: 'order-drop__num' }, first.orderNumber),
+        el('p', { class: 'order-drop__name' }, first.customerName),
+        el('p', { class: 'order-drop__items' }, itemsText(first)),
+        el('p', { class: 'order-drop__meta' }, `${formatINR(first.total)} · ${paymentSummary(first)}${first.zone ? ` · ${first.zone.name}` : ''}`),
+        first.notes ? el('p', { class: 'order-drop__note' }, el('strong', {}, 'Note: '), first.notes) : null,
+      ),
+      el(
+        'div',
+        { class: 'order-drop__actions' },
+        el('button', {
+          type: 'button',
+          class: 'btn btn--primary',
+          text: 'Accept order',
+          onclick: (event) =>
+            withBusy(event.currentTarget, async () => {
+              const failed = await changeStatus(first, 'accepted', event.currentTarget);
+              if (!failed) renderDrop();
+            }),
+        }),
+        el('button', { type: 'button', class: 'btn btn--outline', text: 'View order', onclick: () => showOrder(first) }),
+      ),
+      rest.length
+        ? el(
+            'ul',
+            { class: 'order-drop__more', 'aria-label': 'More new orders' },
+            rest.slice(0, 3).map((o) =>
+              el('li', {}, el('button', { type: 'button', class: 'link-btn', onclick: () => showOrder(o) }, `${o.orderNumber} · ${o.customerName} · ${formatINR(o.total)}`)),
+            ),
+            rest.length > 3 ? el('li', {}, `+${rest.length - 3} more in the New tab`) : null,
+          )
+        : null,
+    ),
+  );
+  host.inert = false;
+  host.removeAttribute('aria-hidden');
+  // Next frame, so the slide-down plays when the ticket is first added.
+  requestAnimationFrame(() => host.classList.add('is-open'));
+}
+
+function onDropKey(event) {
+  if (event.key === 'Escape' && dropIds.length && !document.querySelector('dialog[open]')) closeDrop();
+}
+
+// ---------------- Phone alerts (Web Push) ----------------
+const PUSH_HELP = {
+  'needs-install': 'On iPhone: tap Share, then "Add to Home Screen", open Chickit from the Home Screen and turn alerts on there.',
+  unsupported: 'This browser cannot show alerts when Chickit is closed. Use Chrome on Android.',
+  denied: 'Notifications are blocked for Chickit. Allow them in the browser\'s site settings, then try again.',
+};
+
+function pushButton() {
+  const btn = el('button', { type: 'button', class: 'btn btn--outline btn--sm', 'aria-pressed': 'false', text: 'Phone alerts' });
+  const show = (on) => {
+    btn.textContent = on ? 'Phone alerts on' : 'Turn on phone alerts';
+    btn.setAttribute('aria-pressed', String(on));
+    btn.classList.toggle('btn--dark', !on);
+  };
+  show(false);
+  currentSubscription()
+    .then((sub) => show(Boolean(sub)))
+    .catch(() => {});
+  btn.addEventListener('click', () =>
+    withBusy(btn, async () => {
+      const sub = await currentSubscription().catch(() => null);
+      if (sub) {
+        const off = el('button', {
+          type: 'button',
+          class: 'link-btn',
+          text: 'Turn off alerts on this phone',
+          onclick: async () => {
+            await disablePush(call);
+            show(false);
+            toast('Phone alerts are off on this phone.');
+            $('#modal-cancel').click(); // closes the dialog the normal way
+          },
+        });
+        confirmDialog({
+          title: 'Phone alerts are on',
+          body: el(
+            'div',
+            {},
+            el('p', {}, 'This phone shows an alert for every new order, even when Chickit is closed.'),
+            el('p', {}, off),
+          ),
+          confirmLabel: 'Send a test alert',
+          onConfirm: async () => {
+            try {
+              const { delivered } = await call('/api/staff/push/test', { method: 'POST' });
+              toast(delivered ? 'Test sent. Lock the phone to see it arrive.' : 'No phone received it. Turn alerts off and on again.', delivered ? 'success' : 'error', 6000);
+              return null;
+            } catch (err) {
+              return err.message;
+            }
+          },
+        });
+        return;
+      }
+      try {
+        await enablePush(call);
+        show(true);
+        toast('Phone alerts are on. You will get every new order, even with Chickit closed.', 'success', 6000);
+      } catch (err) {
+        if (err.status === 401) return;
+        toast(PUSH_HELP[err.code] || `Could not turn on alerts: ${err.message}`, 'error', 9000);
+      }
+    }),
+  );
+  return btn;
 }
 
 /** Announces each new failed delivery or code lockout once. */
@@ -514,7 +706,8 @@ export async function startButcher(message = '') {
     if (!active) return;
     sound.unlock(); // the login click counts as the user gesture
   }
-  setStaffBar(ROLE, [sound.button(), logoutButton(ROLE, () => { stopButcher(); startButcher(); })]);
+  setStaffBar(ROLE, [sound.button(), pushButton(), logoutButton(ROLE, () => { stopButcher(); startButcher(); })]);
+  resyncPush(call); // a phone that already has alerts on re-registers quietly
   tabs = tabBar([{ id: 'orders', label: 'Orders' }, { id: 'stock', label: 'Today\'s stock' }], selectTab);
   $('#staff-root').replaceChildren(
     tabs.node,
@@ -524,6 +717,7 @@ export async function startButcher(message = '') {
 
   // Clicking anywhere unlocks audio if the browser blocked it after a refresh.
   document.addEventListener('pointerdown', sound.unlock, { once: true });
+  document.addEventListener('keydown', onDropKey);
 
   poller = createPoller(
     async () => {
@@ -531,6 +725,7 @@ export async function startButcher(message = '') {
       orders = data.orders;
       detectNewOrders(data.latestSeq);
       detectDecisions();
+      renderDrop(); // drops orders accepted or rejected on another phone
       const waiting = orders.filter(isPlaced).length;
       updateTitle(waiting);
       renderOrders();
@@ -549,7 +744,11 @@ export function stopButcher() {
   lastRendered = '';
   freshIds = new Set();
   seenDecisions = null;
+  dropIds = [];
+  renderDrop();
+  stopRinging();
   setConnectionBanner('online');
   document.removeEventListener('pointerdown', sound.unlock);
+  document.removeEventListener('keydown', onDropKey);
   document.title = PANEL_TITLE; // drop the "(n) New orders" prefix
 }

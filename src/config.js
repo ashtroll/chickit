@@ -6,6 +6,7 @@
  * running insecurely.
  */
 const path = require('node:path');
+const { parseOrderHours } = require('./lib/hours');
 
 function intFromEnv(env, name, fallback, { min = -Infinity, max = Infinity } = {}) {
   const raw = env[name];
@@ -54,6 +55,8 @@ function loadConfig(env = process.env) {
     shopEmail: (env.SHOP_EMAIL || '').trim().toLowerCase(),
     grievanceOfficer: (env.GRIEVANCE_OFFICER || '').trim(),
     shopHours: (env.SHOP_HOURS || '').trim(),
+    // Orders are taken only inside this daily window, India time (HH:MM-HH:MM).
+    orderHoursText: (env.ORDER_HOURS || '06:00-21:00').trim(),
     deliveryArea: (env.DELIVERY_AREA || '').trim(),
     policiesUpdated: (env.POLICIES_UPDATED || '').trim(),
     // Where the checkout map opens when the customer's phone can't find them:
@@ -104,6 +107,11 @@ function loadConfig(env = process.env) {
     loginRateLimit: intFromEnv(env, 'LOGIN_RATE_LIMIT', 10, { min: 1, max: 1000 }),
     orderRateLimit: intFromEnv(env, 'ORDER_RATE_LIMIT', 20, { min: 1, max: 10000 }),
     seedDemoProducts: env.SEED_PRODUCTS !== 'false',
+    // Web Push (new-order alerts on the butcher's phone, even with the app closed).
+    // The keys are made once and kept in the database unless set here.
+    vapidPublicKey: (env.VAPID_PUBLIC_KEY || '').trim(),
+    vapidPrivateKey: (env.VAPID_PRIVATE_KEY || '').trim(),
+    vapidSubject: (env.VAPID_SUBJECT || '').trim(),
     logLevel: env.LOG_LEVEL || (nodeEnv === 'test' ? 'silent' : 'info'),
   };
 
@@ -139,6 +147,12 @@ function loadConfig(env = process.env) {
   if (config.shopEmail && !/^[^\s@]{1,64}@[^\s@]+\.[^\s@]{2,}$/.test(config.shopEmail)) problems.push('SHOP_EMAIL must be an email address');
   if (config.grievanceOfficer.length > 80) problems.push('GRIEVANCE_OFFICER must be at most 80 characters');
   if (config.shopHours.length > 120) problems.push('SHOP_HOURS must be at most 120 characters');
+  config.orderHours = parseOrderHours(config.orderHoursText);
+  if (!config.orderHours) problems.push('ORDER_HOURS must look like 06:00-21:00 (opening before closing, India time)');
+  if ((config.vapidPublicKey === '') !== (config.vapidPrivateKey === '')) problems.push('Set both VAPID_PUBLIC_KEY and VAPID_PRIVATE_KEY, or neither');
+  if (config.vapidSubject && !/^(mailto:[^\s@]+@[^\s@]+|https:\/\/\S+)$/.test(config.vapidSubject)) {
+    problems.push('VAPID_SUBJECT must be a mailto: address or an https:// link');
+  }
   if (config.deliveryArea.length > 300) problems.push('DELIVERY_AREA must be at most 300 characters');
   if (config.policiesUpdated && !/^\d{4}-\d{2}-\d{2}$/.test(config.policiesUpdated)) problems.push('POLICIES_UPDATED must be a date like 2026-12-11');
   if ((config.shopLat === null) !== (config.shopLng === null)) problems.push('Set both SHOP_LAT and SHOP_LNG, or neither');
@@ -190,6 +204,7 @@ function loadConfig(env = process.env) {
   // Without online payment there is nothing to send a large order to, so no limit.
   if (!config.paymentMethods.includes('online')) config.codMaxRupees = 0;
   config.otpChannel = config.smsProvider === 'whatsapp' ? 'whatsapp' : 'sms';
+  if (!config.vapidSubject) config.vapidSubject = config.shopEmail ? `mailto:${config.shopEmail}` : 'https://chickit.app';
   return Object.freeze(config);
 }
 

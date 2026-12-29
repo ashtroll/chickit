@@ -4,6 +4,7 @@
  * create isolated instances with their own DATA_DIR.
  */
 const path = require('node:path');
+const { EventEmitter } = require('node:events');
 const express = require('express');
 const { openDatabase } = require('./db');
 const { seedProducts } = require('./db/seed');
@@ -18,6 +19,7 @@ const { createPaymentService } = require('./services/payments');
 const { createRiderService } = require('./services/riders');
 const { createDeliveryService } = require('./services/delivery');
 const { createZoneService } = require('./services/zones');
+const { createPushService } = require('./services/push');
 const { createAuth } = require('./middleware/auth');
 const { securityHeaders, corsAndOriginGuard } = require('./middleware/security');
 const { requestLogger, apiNotFound, errorHandler } = require('./middleware/errors');
@@ -27,12 +29,23 @@ const { createMapFrameRouter } = require('./mapframe');
 
 const PUBLIC_DIR = path.join(__dirname, '..', 'public');
 
-async function createApp(config, { logger = createLogger(config.logLevel), fetchImpl = fetch } = {}) {
+/**
+ * Options for tests: fetchImpl (Razorpay calls), pushSender (web-push stand-in),
+ * clock (returns the current time in ms; ordering hours use it).
+ */
+async function createApp(config, { logger = createLogger(config.logLevel), fetchImpl = fetch, pushSender, clock = Date.now } = {}) {
   const { db, uploadsDir } = openDatabase(config.dataDir, logger);
   if (config.seedDemoProducts) await seedProducts(db, uploadsDir, logger);
 
+  // 'order:visible' fires when an order reaches the shop (placed on delivery, or paid online).
+  const events = new EventEmitter();
+  const push = createPushService(db, config, logger, pushSender ? { sender: pushSender } : {});
+  events.on('order:visible', (orderId) => {
+    push.newOrder(orderId).catch((err) => logger.error('new-order push failed', { message: err.message }));
+  });
+
   const customers = createCustomerService(db, logger);
-  const payments = createPaymentService(db, config, logger, { fetchImpl });
+  const payments = createPaymentService(db, config, logger, { fetchImpl, events });
   const zones = createZoneService(db, logger);
   const services = {
     uploadsDir,
@@ -41,7 +54,8 @@ async function createApp(config, { logger = createLogger(config.logLevel), fetch
     customers,
     payments,
     zones,
-    orders: createOrderService(db, config, logger, customers, payments, zones),
+    push,
+    orders: createOrderService(db, config, logger, customers, payments, zones, events),
     otp: createOtpService(db, config, createSmsSender(config, logger), logger),
     riders: createRiderService(db, logger),
   };
@@ -95,7 +109,7 @@ async function createApp(config, { logger = createLogger(config.logLevel), fetch
     '/api',
     corsAndOriginGuard(config),
     express.json({ limit: '20kb', strict: true }),
-    createApiRouter({ config, services, auth }),
+    createApiRouter({ config, services, auth, clock }),
     apiNotFound,
   );
 

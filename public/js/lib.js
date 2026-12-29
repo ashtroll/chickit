@@ -39,6 +39,16 @@ export const formatKg = (kg) => {
   return `${n.toLocaleString('en-IN', { maximumFractionDigits: 2 })} kg`;
 };
 
+/**
+ * What the customer ordered, in words: "Curry cut 1.5 kg, Whole chicken 500 g".
+ * Customers see this instead of the order number (which stays on receipts and
+ * staff screens). Long orders end with "+2 more".
+ */
+export function orderSummary(items = [], max = 3) {
+  const parts = items.map((i) => `${i.name} ${formatKg(i.quantityKg)}`);
+  return parts.length > max ? `${parts.slice(0, max).join(', ')} +${parts.length - max} more` : parts.join(', ');
+}
+
 const dateTime = new Intl.DateTimeFormat('en-IN', { timeZone: 'Asia/Kolkata', day: 'numeric', month: 'short', hour: 'numeric', minute: '2-digit' });
 const timeOnly = new Intl.DateTimeFormat('en-IN', { timeZone: 'Asia/Kolkata', hour: 'numeric', minute: '2-digit' });
 export const formatDateTime = (ms) => dateTime.format(new Date(ms));

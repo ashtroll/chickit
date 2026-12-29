@@ -82,6 +82,7 @@ export async function takePayment(token, checkout) {
           done(resolve, 'paid');
         } catch (err) {
           // The webhook still confirms a real payment, so the order page will catch up.
+          err.afterPayment = true; // money may have been taken: never cancel this order
           done(reject, err);
         }
       },

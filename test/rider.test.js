@@ -357,7 +357,7 @@ test('migration 4 keeps existing sessions, history and orders, and gives every o
                  VALUES (1, 1, 'Curry cut', 'Curry', 26000, 3, 39000)`).run();
 
     runMigrations(db3, null);
-    assert.deepEqual(db3.prepare('SELECT version FROM schema_migrations ORDER BY version').pluck().all(), [1, 2, 3, 4, 5, 6, 7, 8, 9, 10]);
+    assert.deepEqual(db3.prepare('SELECT version FROM schema_migrations ORDER BY version').pluck().all(), [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11]);
     // Migration 10: half-kilos become grams, and products get set prices from their per-kg price.
     assert.deepEqual(db3.prepare('SELECT quantity_grams, line_total_paise FROM order_items').get(), { quantity_grams: 1500, line_total_paise: 39000 });
     assert.deepEqual(db3.prepare('SELECT price_250g_paise AS a, price_500g_paise AS b, price_750g_paise AS c FROM products').get(), { a: 6500, b: 13000, c: 19500 });

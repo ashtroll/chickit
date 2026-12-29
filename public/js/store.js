@@ -2,7 +2,7 @@
 import { takePayment } from './pay.js';
 import { pickLocation } from './mappin.js';
 import { insideAny } from './geo.js';
-import { el, $, api, ApiError, formatINR, formatKg, uuid, toast, withBusy, showFieldErrors, JUST_PLACED_KEY, telHref, whatsappHref } from './lib.js';
+import { el, $, api, ApiError, formatINR, formatKg, uuid, toast, withBusy, showFieldErrors, JUST_PLACED_KEY, telHref, whatsappHref, orderSummary } from './lib.js';
 
 const CART_KEY = 'chickit.cart.v2'; // productId -> grams
 const OLD_CART_KEY = 'chickit.cart.v1'; // productId -> half-kg units, from before 250 g packs
@@ -37,9 +37,11 @@ const state = {
   idempotencyKey: null,
   cards: new Map(), // productId -> { root, action, line }
   location: null, // { lat, lng, accuracy } once the customer shares an exact pin
+  clockOffset: 0, // server time minus this phone's time, so a wrong phone clock can't open the shop
 };
 
 let refreshTimer = null;
+let hoursTimer = null;
 let started = false;
 
 // ---------------- Cart persistence ----------------
@@ -80,6 +82,13 @@ function rememberOrder(order, token) {
   const list = savedOrders().filter((o) => o.token !== token);
   list.unshift({ token, orderNumber: order.orderNumber, createdAt: order.createdAt });
   localStorage.setItem(ORDERS_KEY, JSON.stringify(list.slice(0, 5)));
+}
+function forgetOrder(token) {
+  try {
+    localStorage.setItem(ORDERS_KEY, JSON.stringify(savedOrders().filter((o) => o.token !== token)));
+  } catch {
+    /* storage blocked */
+  }
 }
 
 // ---------------- Cart operations ----------------
@@ -446,7 +455,10 @@ function renderCart() {
   $('#cart-empty').hidden = !empty;
   $('#cart-foot').hidden = empty && $('#checkout-form').hidden;
   const hasSoldOut = lines.some((l) => !l.product.isAvailable);
-  $('#cart-checkout').disabled = empty || hasSoldOut;
+  const closed = !ordersOpenNow();
+  $('#cart-checkout').disabled = empty || hasSoldOut || closed;
+  $('#cart-closed').hidden = !closed || empty;
+  if (closed) $('#cart-closed').textContent = closedText();
 
   $('#cart-lines').replaceChildren(
     ...lines.map(({ product, grams: g, lineTotal }) =>
@@ -768,6 +780,12 @@ async function submitOrder(event) {
   }
   const { lines } = totals();
   if (!lines.length) return showCartStep();
+  if (!ordersOpenNow()) {
+    alertBox.textContent = closedText();
+    alertBox.hidden = false;
+    alertBox.scrollIntoView({ block: 'nearest' });
+    return;
+  }
 
   // One key per checkout attempt: retries after a dropped connection reuse it,
   // so the server returns the same order instead of creating a duplicate.
@@ -798,14 +816,31 @@ async function submitOrder(event) {
         /* storage blocked */
       }
       if (result.order.paymentStatus === 'pending') {
-        // The order exists but is unpaid. Whatever happens in Checkout, the
-        // order page shows the outcome and offers "Pay now" if needed.
+        // The order is saved but unpaid, and the shop cannot see it yet.
+        // Paid: go to the order page. Closed the payment window, or the payment
+        // page would not open: cancel the order, keep the cart, stay here.
+        let outcome = 'unavailable';
+        let problem = 'The payment service is not responding. Please try again in a minute.';
         if (result.payment) {
           try {
-            await takePayment(result.trackingToken, result.payment);
+            outcome = await takePayment(result.trackingToken, result.payment);
           } catch (err) {
-            toast(err.message, 'error', 6000);
+            outcome = err.afterPayment ? 'check' : 'unavailable';
+            problem = err.message;
+            if (err.afterPayment) toast(err.message, 'error', 6000);
           }
+        }
+        if ((outcome === 'dismissed' || outcome === 'unavailable') && (await cancelUnpaid(result.trackingToken)) !== 'paid') {
+          forgetOrder(result.trackingToken);
+          sessionStorage.removeItem(JUST_PLACED_KEY);
+          state.idempotencyKey = null; // the next tap is a new order
+          alertBox.textContent =
+            outcome === 'dismissed'
+              ? 'Payment cancelled. Your order was not placed and nothing was charged. Your cart is still here: tap the button below to pay and place it.'
+              : `${problem} Your order was not placed and nothing was charged.`;
+          alertBox.hidden = false;
+          alertBox.scrollIntoView({ block: 'nearest' });
+          return;
         }
       }
       state.cart.clear();
@@ -830,6 +865,7 @@ async function submitOrder(event) {
           await sendCode(normalizePhone(values.phone));
           return;
         }
+        if (err.code === 'SHOP_CLOSED') refreshHours(); // the phone's clock disagreed with the shop's
         if (err.code === 'PRODUCT_UNAVAILABLE' || err.details?.missingProductIds) {
           await loadProducts({ quiet: true });
           showCartStep();
@@ -923,6 +959,87 @@ function setupInstructions() {
   );
 }
 
+// ---------------- Payment cancelled ----------------
+/** Cancels an unpaid online order. Resolves 'cancelled', 'paid' (it went through after all) or 'error'. */
+async function cancelUnpaid(token) {
+  try {
+    const { result } = await api(`/api/orders/${encodeURIComponent(token)}/payment/cancel`, { method: 'POST', retries: 2 });
+    return result;
+  } catch {
+    return 'error'; // unpaid orders are cancelled by the server after a while anyway
+  }
+}
+
+// ---------------- Ordering hours ----------------
+// The shop takes orders only in its hours (6 am to 9 pm). Outside them the
+// counter stays open for browsing and filling the cart; checkout waits.
+const shopNow = () => Date.now() + state.clockOffset;
+const hours = () => state.config.orderHours || null;
+
+function ordersOpenNow() {
+  const h = hours();
+  if (!h) return true;
+  if (h.isOpen) return !h.closesAt || shopNow() < h.closesAt;
+  return Boolean(h.opensAt) && shopNow() >= h.opensAt;
+}
+
+function closedText() {
+  const h = hours();
+  return h ? `We take orders from ${h.openLabel} to ${h.closeLabel}. Ordering opens again at ${h.openLabel}.` : '';
+}
+
+function renderHours() {
+  const h = hours();
+  const banner = $('#hours-banner');
+  if (!h) {
+    banner.hidden = true;
+    return;
+  }
+  const open = ordersOpenNow();
+  const minutesLeft = open && h.closesAt ? Math.round((h.closesAt - shopNow()) / 60000) : null;
+  if (!open) {
+    banner.className = 'hours-banner hours-banner--closed';
+    banner.replaceChildren(
+      el('p', { class: 'hours-banner__title' }, `Closed for the night. Ordering opens at ${h.openLabel}.`),
+      el('p', {}, `We take orders from ${h.openLabel} to ${h.closeLabel}. You can still fill your cart now and place it in the morning.`),
+    );
+    banner.hidden = false;
+  } else if (minutesLeft !== null && minutesLeft <= 30) {
+    banner.className = 'hours-banner hours-banner--soon';
+    banner.replaceChildren(el('p', { class: 'hours-banner__title' }, `Last orders at ${h.closeLabel}: ${minutesLeft <= 1 ? 'about a minute' : `${minutesLeft} minutes`} left.`));
+    banner.hidden = false;
+  } else {
+    banner.hidden = true;
+  }
+  $('#scale-checkout').disabled = !open;
+  renderCart();
+}
+
+/** Re-reads the hours from the shop, then re-checks at the next opening or closing (and every 5 minutes). */
+async function refreshHours() {
+  try {
+    const cfg = await api('/api/config', { retries: 0 });
+    state.config.orderHours = cfg.orderHours;
+    if (cfg.serverTime) state.clockOffset = cfg.serverTime - Date.now();
+  } catch {
+    /* keep what we had */
+  }
+  scheduleHours();
+}
+
+function scheduleHours() {
+  clearTimeout(hoursTimer);
+  renderHours();
+  const h = hours();
+  if (!h) return;
+  const boundary = h.isOpen ? h.closesAt : h.opensAt;
+  const untilBoundary = boundary ? boundary - shopNow() : Infinity;
+  // Re-render every minute in the last half hour (the countdown), else every 5 minutes.
+  const tick = h.isOpen && untilBoundary <= 31 * 60000 ? 60000 : 5 * 60000;
+  const wait = Math.max(1000, Math.min(untilBoundary + 1000, tick));
+  hoursTimer = setTimeout(() => (untilBoundary + 1000 <= tick ? refreshHours() : scheduleHours()), wait);
+}
+
 // ---------------- Active order banner ----------------
 async function renderActiveOrderBanner() {
   const host = $('#active-order-banner');
@@ -941,7 +1058,7 @@ async function renderActiveOrderBanner() {
       el(
         'div',
         { class: 'order-banner' },
-        el('span', {}, order.paymentStatus === 'pending' ? `Order ${order.orderNumber} is waiting for payment.` : `Order ${order.orderNumber} is in progress.`),
+        el('span', {}, `Your order of ${orderSummary(order.items, 2)} is ${order.paymentStatus === 'pending' ? 'waiting for payment' : 'in progress'}.`),
         el('a', { href: `#track/${latest.token}` }, order.paymentStatus === 'pending' ? 'Pay now' : 'Track your order'),
       ),
     );
@@ -953,7 +1070,9 @@ async function renderActiveOrderBanner() {
 
 // ---------------- Lifecycle ----------------
 function onVisibility() {
-  if (!document.hidden) loadProducts({ quiet: true });
+  if (document.hidden) return;
+  loadProducts({ quiet: true });
+  refreshHours(); // timers stop while a phone is locked
 }
 
 /** Shows only the payment options the shop accepts; hides the choice entirely if there is one. */
@@ -1036,6 +1155,7 @@ async function initStore() {
   if (heroImg.complete && heroImg.naturalWidth === 0) markNoImage();
   try {
     state.config = await api('/api/config');
+    if (state.config.serverTime) state.clockOffset = state.config.serverTime - Date.now();
   } catch {
     /* defaults are fine */
   }
@@ -1062,12 +1182,14 @@ export async function startStore() {
   clearInterval(refreshTimer);
   refreshTimer = setInterval(() => !document.hidden && loadProducts({ quiet: true }), 60000);
   renderCart();
+  scheduleHours();
   renderActiveOrderBanner();
   await loadProducts();
 }
 
 export function stopStore() {
   clearInterval(refreshTimer);
+  clearTimeout(hoursTimer);
   document.removeEventListener('visibilitychange', onVisibility);
   if (!$('#cart-drawer').hidden) closeCart();
 }

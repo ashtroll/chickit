@@ -525,6 +525,7 @@ p { margin: 0; }
 .track__eyebrow { color: var(--accent); font-weight: 700; font-size: 0.8rem; letter-spacing: 0.12em; text-transform: uppercase; margin-bottom: 0.6rem; }
 .track__title { font-size: var(--step-3); font-stretch: 75%; letter-spacing: -0.03em; margin-bottom: 0.5rem; }
 .track__meta { color: var(--ink-soft); font-variant-numeric: tabular-nums; }
+.track__summary { display: block; margin-bottom: 0.15rem; color: var(--ink); font-weight: 600; font-size: 1.1rem; line-height: 1.35; }
 .track__link { margin-top: 1.5rem; padding: 1.1rem 1.2rem; border-radius: var(--radius); background: var(--paper-bright); border: 1px solid var(--rule); display: grid; gap: 0.6rem; }
 .track__link input { width: 100%; min-height: 44px; padding: 0.5rem 0.75rem; border: 1.5px solid var(--rule); border-radius: var(--radius); background: var(--paper); font-size: 0.9rem; }
 .track__link-row { display: flex; gap: 0.5rem; flex-wrap: wrap; }
@@ -707,3 +708,14 @@ body:has(.view.has-scale:not([hidden])) .toasts { bottom: calc(5.5rem + env(safe
 .map-dialog .map-accuracy { fill: var(--accent); fill-opacity: 0.12; stroke: var(--accent); stroke-opacity: 0.5; stroke-width: 1.5; }
 .map-dialog .map-you { fill: #1A73E8; fill-opacity: 1; stroke: #fff; stroke-width: 3; }
 .map-dialog .map-service { fill: var(--ok); fill-opacity: 0.1; stroke: var(--ok); stroke-opacity: 0.7; stroke-width: 2; stroke-dasharray: 6 5; }
+
+/* ---------- Ordering hours ----------
+   A shop-front sign: closed shows like the shutter's notice (ink on cream,
+   red rule); "last orders" is a quieter reminder. */
+.hours-banner { margin-top: 1rem; padding: 0.85rem 1rem 0.9rem; border-radius: var(--radius); border-left: 5px solid var(--brand-red); background: var(--paper-bright); display: grid; gap: 0.2rem; }
+.hours-banner p { margin: 0; }
+.hours-banner__title { font-family: var(--font-display); font-weight: 700; font-stretch: 80%; font-size: 1.25rem; line-height: 1.2; }
+.hours-banner--closed { background: var(--lemon); color: var(--ink); }
+.hours-banner--soon { border-left-color: var(--readout); }
+.hours-banner--soon .hours-banner__title { font-size: 1.05rem; }
+.cart-closed { margin: 0 0 0.75rem; padding: 0.6rem 0.75rem; border-radius: var(--radius); background: var(--lemon); color: var(--ink); font-weight: 600; font-size: 0.95rem; }

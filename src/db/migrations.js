@@ -456,6 +456,28 @@ const MIGRATIONS = [
       CREATE INDEX idx_order_items_product ON order_items (product_id);
     `,
   },
+  {
+    version: 11,
+    name: 'web push subscriptions for new-order alerts',
+    // One row per phone or browser that turned on alerts in the butcher panel.
+    // The endpoint is the push service address for that device; p256dh and auth
+    // are the device's public keys (the message is encrypted to them).
+    sql: `
+      CREATE TABLE push_subscriptions (
+        id               INTEGER PRIMARY KEY,
+        role             TEXT    NOT NULL CHECK (role IN ('butcher', 'admin')),
+        endpoint         TEXT    NOT NULL UNIQUE,
+        p256dh           TEXT    NOT NULL,
+        auth             TEXT    NOT NULL,
+        user_agent       TEXT    NOT NULL DEFAULT '',
+        created_at       INTEGER NOT NULL,
+        updated_at       INTEGER NOT NULL,
+        last_success_at  INTEGER,
+        failures         INTEGER NOT NULL DEFAULT 0
+      );
+      CREATE INDEX idx_push_role ON push_subscriptions (role);
+    `,
+  },
 ];
 
 function runMigrations(db, logger) {

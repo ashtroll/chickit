@@ -46,6 +46,7 @@
     </header>
 
     <main id="main" tabindex="-1">
+      <div class="wrap"><div class="hours-banner" id="hours-banner" role="status" hidden></div></div>
       <div class="wrap" id="active-order-banner" hidden></div>
 
       <section class="hero" aria-labelledby="hero-title">
@@ -217,6 +218,7 @@
           <div><dt>Delivery</dt><dd id="cart-delivery">Free</dd></div>
           <div class="totals__grand"><dt id="cart-total-label">Total</dt><dd id="cart-total">₹0</dd></div>
         </dl>
+        <p class="cart-closed" id="cart-closed" role="status" hidden></p>
         <button type="button" class="btn btn--primary btn--block btn--lg" id="cart-checkout">Checkout</button>
         <button type="submit" form="checkout-form" class="btn btn--primary btn--block btn--lg" id="place-order" hidden>Place order</button>
         <p class="drawer__note" id="drawer-note">Free delivery. Full refund if the shop cannot deliver.</p>

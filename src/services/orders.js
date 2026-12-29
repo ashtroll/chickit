@@ -43,7 +43,11 @@ function groupByOrderId(rows) {
 /** Orders the shop can see: paid online, or paid on delivery. */
 const VISIBLE = "payment_status NOT IN ('pending', 'expired')";
 
-function createOrderService(db, config, logger, customers, payments, zones) {
+/**
+ * `events` (optional EventEmitter) gets 'order:visible' with the order id when a
+ * pay-on-delivery order is placed; payments.js emits it when an online order is paid.
+ */
+function createOrderService(db, config, logger, customers, payments, zones, events = null) {
   const deliveryFeePaise = config.deliveryFeeRupees * 100;
   const codMaxPaise = (config.codMaxRupees || 0) * 100;
   const rupeeText = (paise) => `₹${(paise / 100).toLocaleString('en-IN')}`;
@@ -371,7 +375,9 @@ function createOrderService(db, config, logger, customers, payments, zones) {
   });
 
   function buildFilters({ status, q, from, to }) {
-    const where = [];
+    // Online orders that were never paid are not orders yet: the admin list
+    // leaves them out, like the dashboard and the butcher board.
+    const where = [VISIBLE];
     const params = [];
     if (status === 'active' || status === 'closed') {
       const group = status === 'active' ? ACTIVE : TERMINAL;
@@ -413,6 +419,7 @@ function createOrderService(db, config, logger, customers, payments, zones) {
       const { id, replayed } = createTx.immediate(input, idempotencyKey, flags);
       const detail = loadOne(id);
       if (!replayed) logger.info('order placed', { orderId: id, items: detail.items.length });
+      if (!replayed && detail.row.payment_status === 'not_required') events?.emit('order:visible', id);
       return {
         replayed,
         order: customerDto(detail),

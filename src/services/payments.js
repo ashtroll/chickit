@@ -32,6 +32,15 @@ const TIMEOUT_MS = 15_000;
 
 const hmacHex = (secret, data) => crypto.createHmac('sha256', secret).update(data).digest('hex');
 
+const weightText = (grams) => (grams < 1000 ? `${grams} g` : `${Number((grams / 1000).toFixed(2))} kg`);
+
+/** "Curry cut 1.5 kg, Whole chicken 500 g": what the customer sees in the payment window instead of the order number. */
+function itemsSummary(items, max = 3) {
+  const parts = items.map((i) => `${i.product_name} ${weightText(i.quantity_grams)}`);
+  const text = parts.length > max ? `${parts.slice(0, max).join(', ')} +${parts.length - max} more` : parts.join(', ');
+  return text.length > 250 ? `${text.slice(0, 247)}...` : text;
+}
+
 /** Constant-time comparison of two hex signatures. */
 function signatureMatches(expectedHex, givenHex) {
   if (typeof givenHex !== 'string' || !/^[0-9a-f]{64}$/i.test(givenHex)) return false;
@@ -43,11 +52,12 @@ function gatewayError(logger, action, detail) {
   return new AppError(502, 'PAYMENT_GATEWAY_ERROR', 'The payment service is not responding. Please try again in a minute.');
 }
 
-function createPaymentService(db, config, logger, { fetchImpl = fetch } = {}) {
+function createPaymentService(db, config, logger, { fetchImpl = fetch, events = null } = {}) {
   const simulator = config.paymentGateway === 'simulator';
 
   const stmt = {
     order: db.prepare('SELECT * FROM orders WHERE id = ?'),
+    items: db.prepare('SELECT product_name, quantity_grams FROM order_items WHERE order_id = ? ORDER BY id'),
     byOrder: db.prepare('SELECT * FROM payments WHERE order_id = ?'),
     byId: db.prepare('SELECT * FROM payments WHERE id = ?'),
     byGatewayOrder: db.prepare('SELECT * FROM payments WHERE gateway_order_id = ?'),
@@ -114,7 +124,7 @@ function createPaymentService(db, config, logger, { fetchImpl = fetch } = {}) {
       amount: payment.amount_paise,
       currency: 'INR',
       name: config.shopName,
-      description: `Order ${order.order_number}`,
+      description: itemsSummary(stmt.items.all(order.id)) || 'Your Chickit order', // the order number stays in Razorpay's receipt field
       prefill: { name: order.customer_name, contact: `+91${order.phone}` },
     };
   }
@@ -140,12 +150,13 @@ function createPaymentService(db, config, logger, { fetchImpl = fetch } = {}) {
     stmt.markPaid.run({ id: payment.id, paymentId, now });
     const paidNow = stmt.orderPaid.run({ id: payment.order_id, now }).changes === 1;
     const order = stmt.order.get(payment.order_id);
-    return { orderId: payment.order_id, late: !paidNow && order.payment_status === 'expired', duplicate: false };
+    return { orderId: payment.order_id, late: !paidNow && order.payment_status === 'expired', duplicate: false, paidNow };
   });
 
   async function settle(payment, paymentId, amount) {
     const result = recordPaid.immediate(payment.id, paymentId, amount, Date.now());
     if (!result.duplicate) logger.info('payment received', { orderId: result.orderId, gateway: payment.gateway });
+    if (result.paidNow) events?.emit('order:visible', result.orderId); // now on the butcher's board
     if (result.late) {
       logger.warn('payment arrived after the order expired; refunding', { orderId: result.orderId });
       await refund(result.orderId, 'Payment arrived after the order was cancelled').catch(() => {});
@@ -303,6 +314,25 @@ function createPaymentService(db, config, logger, { fetchImpl = fetch } = {}) {
 
     refund,
 
+    /**
+     * The customer closed the payment window: the order is cancelled at once, so
+     * it never looks placed. A payment that still arrives later (a slow UPI
+     * approval) is refunded automatically, like any payment after expiry.
+     * Returns 'cancelled', or 'paid' if the payment already went through.
+     */
+    abandon(orderId, now = Date.now()) {
+      return db.transaction(() => {
+        const order = stmt.order.get(orderId);
+        if (!order) throw notFound('Order not found.');
+        if (order.payment_status === 'not_required') throw conflict('This order is not paid online.', 'PAYMENT_NOT_NEEDED');
+        if (order.payment_status !== 'pending' && order.payment_status !== 'expired') return 'paid'; // paid, or refunded since
+        if (stmt.expire.run({ id: orderId, reason: 'Payment cancelled', now }).changes === 1) {
+          stmt.history.run(orderId, 'Payment cancelled', now);
+        }
+        return 'cancelled';
+      }).immediate();
+    },
+
     /** Cancels online orders left unpaid for longer than the timeout. */
     expireUnpaid(now = Date.now()) {
       const cutoff = now - config.paymentTimeoutMinutes * 60 * 1000;
@@ -322,4 +352,4 @@ function createPaymentService(db, config, logger, { fetchImpl = fetch } = {}) {
   };
 }
 
-module.exports = { createPaymentService, signatureMatches, hmacHex };
+module.exports = { createPaymentService, signatureMatches, hmacHex, itemsSummary };
