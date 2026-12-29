@@ -228,7 +228,7 @@ function renderOrderTable(host, data) {
       {},
       el('th', { scope: 'row' }, o.orderNumber),
       el('td', { class: 'nowrap' }, formatDateTime(o.createdAt)),
-      el('td', {}, o.customerName),
+      el('td', { class: 'cust' }, o.customerName),
       el('td', { class: 'nowrap' }, o.phone ? el('a', { href: `tel:+91${o.phone}` }, o.phone) : el('span', { class: 'cell-note' }, 'Erased')),
       el('td', { class: 'addr' }, o.address, o.landmark ? ` (near ${o.landmark})` : ''),
       el('td', {}, el('ul', { class: 'cell-list' }, o.items.map((i) => el('li', {}, `${i.name}: ${formatKg(i.quantityKg)}`)))),

@@ -117,7 +117,7 @@
 .data-table thead th { background: var(--ink); color: var(--paper-bright); font-weight: 800; position: sticky; top: 0; }
 .data-table tbody th { font-weight: 800; white-space: nowrap; }
 .data-table .num { text-align: right; font-weight: 800; }
-.data-table .addr { max-width: 220px; }
+.data-table .addr, .data-table .cust { max-width: 220px; overflow-wrap: anywhere; } /* long unbroken text wraps instead of running into the next column */
 .nowrap { white-space: nowrap; }
 .cell-list { list-style: none; margin: 0; padding: 0; }
 .cell-note { font-size: 0.8rem; color: var(--ink-soft); margin-top: 0.25rem; max-width: 160px; }
