@@ -58,11 +58,11 @@ const PAGES = [
     slug: 'refunds',
     nav: 'Refunds and cancellations',
     title: 'Refunds and cancellations',
-    description: (c) => `When ${c.shopName} refunds an order, how to cancel, and what to do if something is wrong with your chicken.`,
+    description: (c) => `When ${c.shopName} refunds an order, how to cancel, and what to do if something is wrong with your order.`,
     short: (c, f) => [
       html`If we can't deliver your order, you get a <strong>full refund automatically</strong>. You don't need to ask.`,
       html`To cancel, ${f.reach} <strong>before we start cutting</strong>. You get a full refund.`,
-      html`Something wrong with your chicken? Tell us within <strong>${QUALITY_REPORT_HOURS} hours of delivery</strong>, with a photo, and we'll replace it or refund you.`,
+      html`Something wrong with your order? Tell us within <strong>${QUALITY_REPORT_HOURS} hours of delivery</strong>, with a photo, and we'll replace it or refund you.`,
       html`Refunds go back to the UPI, card or bank account you paid from. Banks usually take <strong>5 to 7 working days</strong> to show them.`,
     ],
     body: (c, f) => html`
@@ -71,7 +71,7 @@ const PAGES = [
         <p>Your order page shows where your order is. To cancel, ${f.reach} and give your order number.</p>
         <ul>
           <li><strong>While the order page says "Order placed"</strong>, we haven't started on it. We cancel it and refund you in full.</li>
-          <li><strong>Once it says "Being cut fresh"</strong>, your chicken has been cleaned and cut for you and can't go back on the counter. We may not be able to cancel at this stage. If we do cancel, the refund is still in full.</li>
+          <li><strong>Once it says "Being cut fresh"</strong>, your order has been cleaned and cut for you and can't go back on the counter. We may not be able to cancel at this stage. If we do cancel, the refund is still in full.</li>
           <li><strong>Once it is out for delivery or delivered</strong>, it can't be cancelled.</li>
         </ul>
         <p>You can't cancel from the website yet, so please call: it's also the fastest way to reach the butcher before cutting starts.</p>
@@ -84,11 +84,11 @@ const PAGES = [
 
       <section aria-labelledby="quality">
         <h2 id="quality">If something is wrong with your order</h2>
-        <p>For food safety we can't take back raw chicken once it has been delivered. But if your order is short in weight, has the wrong cut, is missing an item, or isn't fresh, we'll put it right.</p>
+        <p>For food safety we can't take back raw meat or fish once it has been delivered. But if your order is short in weight, has the wrong cut, is missing an item, or isn't fresh, we'll put it right.</p>
         <ol>
           <li>Within ${QUALITY_REPORT_HOURS} hours of delivery, ${f.reach}.</li>
-          <li>Tell us your order number and what is wrong, and send a photo of the chicken and its packaging if we ask for one.</li>
-          <li>Keep the chicken refrigerated until we've agreed what to do.</li>
+          <li>Tell us your order number and what is wrong, and send a photo of the meat or fish and its packaging if we ask for one.</li>
+          <li>Keep it refrigerated until we've agreed what to do.</li>
         </ol>
         <p>Depending on the problem, we send a replacement or refund the affected item or the whole order. We'll tell you which on the call, and refunds are started the same day.</p>
       </section>
@@ -145,7 +145,7 @@ const PAGES = [
 
       <section aria-labelledby="storage">
         <h2 id="storage">When it arrives</h2>
-        <p>Raw chicken should go into the fridge as soon as it arrives. Cook it within 2 days, or freeze it. Keep it apart from cooked and ready-to-eat food, and cook it until the juices run clear.</p>
+        <p>Raw meat and fish should go into the fridge as soon as they arrive. Cook them within 1 to 2 days, or freeze them. Keep them apart from cooked and ready-to-eat food, and cook chicken until the juices run clear.</p>
       </section>`,
   },
   {
@@ -303,12 +303,12 @@ const PAGES = [
 
       <section aria-labelledby="food">
         <h2 id="food">Food safety</h2>
-        <p>We handle and cut chicken under our FSSAI ${c.shopFssai ? 'licence' : 'registration'}. Once it's delivered, keep it refrigerated and cook it thoroughly. Tell us before ordering if you have particular needs, such as skin on or off, in the note to the butcher.</p>
+        <p>We handle and cut chicken, mutton and fish under our FSSAI ${c.shopFssai ? 'licence' : 'registration'}. Once it's delivered, keep it refrigerated and cook it thoroughly. Tell us before ordering if you have particular needs, such as skin on or off, in the note to the butcher.</p>
       </section>
 
       <section aria-labelledby="responsibility">
         <h2 id="responsibility">Our responsibility</h2>
-        <p>We take care to deliver fresh, correctly weighed chicken on time. If we get something wrong, we'll replace it or refund you as our refund policy describes. We aren't responsible for delays caused by things outside our control, such as severe weather or road closures, but we'll keep you informed and refund you if we can't deliver. Nothing in these terms limits your rights as a consumer under Indian law.</p>
+        <p>We take care to deliver fresh, correctly weighed meat and fish on time. If we get something wrong, we'll replace it or refund you as our refund policy describes. We aren't responsible for delays caused by things outside our control, such as severe weather or road closures, but we'll keep you informed and refund you if we can't deliver. Nothing in these terms limits your rights as a consumer under Indian law.</p>
       </section>
 
       <section aria-labelledby="disputes">

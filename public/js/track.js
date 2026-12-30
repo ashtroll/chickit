@@ -4,7 +4,7 @@ import { payForOrder } from './pay.js';
 
 const STAGES = [
   { key: 'placed', label: 'Order placed', hint: 'The shop has your order.' },
-  { key: 'cutting', label: 'Being cut fresh', hint: 'Your chicken is being cleaned and cut.' },
+  { key: 'cutting', label: 'Being cut fresh', hint: 'Your order is being cleaned and cut.' },
   { key: 'out_for_delivery', label: 'Out for delivery', hint: 'The rider is on the way. Keep your phone nearby.' },
   { key: 'delivered', label: 'Delivered', hint: 'Enjoy your meal.' },
 ];

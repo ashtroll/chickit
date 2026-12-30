@@ -64,7 +64,7 @@ test('the storefront carries a canonical link, shop data and the local section w
     assert.ok(offered.length > 0);
     assert.ok(!offered.includes(soldOut.name), 'sold-out items are not offered');
 
-    assert.match(page.text, /<h2 class="section-title" id="local-title">Fresh chicken delivery in Bareilly<\/h2>/);
+    assert.match(page.text, /<h2 class="section-title" id="local-title">Fresh meat delivery in Bareilly<\/h2>/);
     assert.match(page.text, /We take orders from 6 am to 9 pm, every day\./);
     assert.match(page.text, /in cash when the order arrives \(orders up to ₹500\)/);
     assert.match(page.text, /up to 10 kg online/);

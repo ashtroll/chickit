@@ -5,7 +5,7 @@
  * with JavaScript):
  *   - a canonical link, so every copy of the page counts for one address;
  *   - ButcherShop structured data (name, city, hours, contact, today's cuts);
- *   - a plain-text "fresh chicken in <city>" section with the shop's real facts.
+ *   - a plain-text "fresh meat delivery in <city>" section with the shop's real facts.
  * Everything comes from the shop's settings and products, never made-up claims.
  */
 const fs = require('fs');
@@ -55,7 +55,7 @@ function structuredData(config, base, products) {
     url: `${base}/`,
     logo: `${base}/img/logo-192.png`,
     image: `${base}/img/og-image.jpg`,
-    description: `Fresh chicken in ${config.shopCity}, cleaned and cut by hand after you order and delivered to your door.`,
+    description: `Fresh chicken, mutton and fish in ${config.shopCity}, cleaned and cut by hand after you order and delivered to your door.`,
     address: {
       '@type': 'PostalAddress',
       ...(config.shopAddress ? { streetAddress: config.shopAddress } : {}),
@@ -86,7 +86,7 @@ function structuredData(config, base, products) {
       priceSpecification: { '@type': 'UnitPriceSpecification', price: p.pricePerKg, priceCurrency: 'INR', unitCode: 'KGM' },
       availability: 'https://schema.org/InStock',
     }));
-  if (offers.length) shop.hasOfferCatalog = { '@type': 'OfferCatalog', name: 'Fresh chicken', itemListElement: offers };
+  if (offers.length) shop.hasOfferCatalog = { '@type': 'OfferCatalog', name: 'Fresh meat', itemListElement: offers };
   return shop;
 }
 
@@ -100,8 +100,8 @@ function localSection(config, products) {
     : '';
   const qa = [
     [
-      `Do you deliver fresh chicken in ${city}?`,
-      `Yes. ${escapeHtml(config.shopName)} is a chicken butcher in ${city}. Order here and we clean and cut your chicken by hand after you order, then bring it to your door. ${fee}`,
+      `Do you deliver fresh meat in ${city}?`,
+      `Yes. ${escapeHtml(config.shopName)} is a meat shop in ${city} selling chicken, mutton and fish. Order here and we clean and cut it by hand after you order, then bring it to your door. ${fee}`,
     ],
     names.length
       ? [
@@ -121,14 +121,14 @@ function localSection(config, products) {
     ],
     ['How do I pay?', `Pay ${escapeHtml(paymentWords(config))}.`],
     [
-      'Is the chicken cut in advance?',
-      'No. Nothing is cut before you order: your chicken is cleaned and cut by hand for your order, the way you ask for it in the special instructions.',
+      'Is the meat cut in advance?',
+      'No. Nothing is cut before you order: your chicken, mutton or fish is cleaned and cut by hand for your order, the way you ask for it in the special instructions.',
     ],
   ].filter(Boolean);
   return `<section class="local wrap" id="local" aria-labelledby="local-title">
         <div class="local__head">
           <p class="eyebrow">${city}</p>
-          <h2 class="section-title" id="local-title">Fresh chicken delivery in ${city}</h2>
+          <h2 class="section-title" id="local-title">Fresh meat delivery in ${city}</h2>
         </div>
         <dl class="local__list">
           ${qa.map(([q, a]) => `<div class="local__item"><dt>${q}</dt><dd>${a}</dd></div>`).join('\n          ')}
