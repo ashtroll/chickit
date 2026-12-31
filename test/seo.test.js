@@ -12,12 +12,16 @@ test('robots.txt and sitemap.xml point search engines at the shop pages', async 
   assert.match(robots.headers.get('content-type'), /text\/plain/);
   assert.match(robots.text, /^User-agent: \*$/m);
   assert.match(robots.text, /^Disallow: \/api\/$/m);
+  // Without these Google sees an empty counter and no product photos.
+  assert.match(robots.text, /^Allow: \/api\/products$/m);
+  assert.match(robots.text, /^Allow: \/api\/config$/m);
+  assert.ok(!robots.text.includes('/uploads'));
   assert.match(robots.text, /^Sitemap: https:\/\/shop\.example\/sitemap\.xml$/m);
 
   const sitemap = await t.request('GET', '/sitemap.xml');
   assert.equal(sitemap.status, 200);
   assert.match(sitemap.headers.get('content-type'), /xml/);
-  for (const url of ['https://shop.example/', 'https://shop.example/delivery', 'https://shop.example/contact']) {
+  for (const url of ['https://shop.example/', 'https://shop.example/chicken', 'https://shop.example/rate-today', 'https://shop.example/cuts/2-curry-cut', 'https://shop.example/delivery', 'https://shop.example/contact']) {
     assert.ok(sitemap.text.includes(`<loc>${url}</loc>`), url);
   }
   // Every page listed in the sitemap exists.
@@ -48,12 +52,15 @@ test('the storefront carries a canonical link, shop data and the local section w
     assert.equal(page.status, 200);
     assert.match(page.headers.get('content-type'), /text\/html/);
     assert.ok(page.text.includes('<link rel="canonical" href="https://shop.example/">'));
-    assert.ok(!page.text.includes('<!--seo:local-->'));
+    assert.ok(!page.text.includes('<!--seo:'));
+    assert.ok(page.text.includes('<li><a href="/chicken">Chicken</a></li>'));
 
     const json = page.text.match(/<script type="application\/ld\+json">([^<]*)<\/script>/);
     assert.ok(json, 'structured data present');
-    const shop = JSON.parse(json[1]);
-    assert.equal(shop['@type'], 'ButcherShop');
+    const [shop, site] = JSON.parse(json[1])['@graph'];
+    assert.equal(shop['@type'], 'GroceryStore'); // a type schema.org really has
+    assert.equal(site['@type'], 'WebSite');
+    assert.match(shop.priceRange, /^₹\d+ to ₹\d+ a kg$/);
     assert.equal(shop.url, 'https://shop.example/');
     assert.equal(shop.address.addressLocality, 'Bareilly');
     assert.equal(shop.telephone, '+91 98765 43210');
@@ -75,7 +82,7 @@ test('no phone or address is invented when the shop has not set them', async (tt
   const t = await startServer({ SHOP_PHONE: '', SHOP_ADDRESS: '' });
   tt.after(() => t.close());
   const page = await t.request('GET', '/');
-  const shop = JSON.parse(page.text.match(/<script type="application\/ld\+json">([^<]*)<\/script>/)[1]);
+  const shop = JSON.parse(page.text.match(/<script type="application\/ld\+json">([^<]*)<\/script>/)[1])['@graph'][0];
   assert.equal(shop.telephone, undefined);
   assert.equal(shop.address.streetAddress, undefined);
   assert.equal(shop.url, 'https://chickit.app/'); // the default public address

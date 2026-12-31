@@ -1034,6 +1034,15 @@ new one can be drawn right up to its neighbours.
 - **Numbers:** Admin > Zones shows orders, deliveries, sales and average delivery time
   per zone; Admin > Riders shows trips and orders per trip.
 
+
+### Pages for search engines
+
+`/chicken`, `/mutton`, `/fish`, `/rate-today` and one page per cut (`/cuts/<id>-<name>`) are built from the live
+products and prices, so they never need updating by hand. A meat with no products has no page. The local names,
+uses and cooking tips are in `src/cuts/guide.js`; `src/seo.js` makes `robots.txt`, `sitemap.xml` and the shop's
+structured data. Keep `/api/products`, `/api/config` and `/uploads/` open in `robots.txt`: Google needs them to
+see the counter.
+
 ### Policy pages
 
 Five pages are served by the server itself, so they work without JavaScript and

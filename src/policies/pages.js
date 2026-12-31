@@ -108,7 +108,8 @@ const PAGES = [
     slug: 'delivery',
     nav: 'Delivery',
     title: 'Delivery',
-    description: (c) => `Where and when ${c.shopName} delivers, what it costs, and what happens at your door.`,
+    metaTitle: (c) => `Meat Delivery in ${c.shopCity}: Hours, Charges and Area`,
+    description: (c) => `Where and when ${c.shopName} delivers chicken, mutton and fish in ${c.shopCity}, what it costs, and what happens at your door.`,
     short: (c, f) => [
       c.deliveryArea ? html`We deliver to: <strong>${c.deliveryArea}</strong>.` : html`We deliver to homes near the shop. If you're too far, we decline the order and refund you in full.`,
       c.shopHours ? html`Orders are cut and delivered <strong>${c.shopHours}</strong>.` : null,
@@ -122,7 +123,7 @@ const PAGES = [
           ${row('Delivery area', c.deliveryArea || 'Homes near the shop')}
           ${row('Delivery hours', c.shopHours)}
           ${row('Delivery charge', f.fee ? `${f.fee} per order` : 'Free')}
-          ${row('Minimum order', '0.5 kg')}
+          ${row('Minimum order', '250 g')}
         </dl>
         <p>We only show cuts that are on the counter today. If your address turns out to be outside our area, we call you, decline the order, and refund the full amount.</p>
       </section>
@@ -281,7 +282,7 @@ const PAGES = [
         <h2 id="prices">Prices and weight</h2>
         <ul>
           <li>Prices are in Indian rupees, per kilogram, and are the full price: there are no hidden charges. ${f.fee ? `A delivery charge of ${f.fee} is added and shown before you pay.` : 'Delivery is free.'}</li>
-          <li>You choose weights in steps of 0.5 kg. Each order is cut by hand, so the weight of the pieces you receive can differ a little from what you ordered. If it is noticeably short, tell us (see <a href="/refunds">Refunds and cancellations</a>).</li>
+          <li>You choose weights in steps of 250 g. Each order is cut by hand, so the weight of the pieces you receive can differ a little from what you ordered. If it is noticeably short, tell us (see <a href="/refunds">Refunds and cancellations</a>).</li>
           <li>Photos show the kind of cut; your pieces will look a little different.</li>
           <li>Prices can change, but the price you paid is the price of your order.</li>
         </ul>

@@ -11,7 +11,7 @@ const { html } = require('./html');
 const { PAGES, facts } = require('./pages');
 
 /** Shown when POLICIES_UPDATED is not set: the date this wording was written. */
-const WORDING_DATE = '2026-12-11';
+const WORDING_DATE = '2026-12-31';
 
 function formatDate(isoDate) {
   const [y, m, d] = isoDate.split('-').map(Number);
@@ -27,11 +27,13 @@ function layout(config, page, factsObj) {
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-  <title>${page.title} | ${config.shopName}</title>
+  <title>${page.metaTitle ? page.metaTitle(config) : page.title} | ${config.shopName}</title>
   <meta name="description" content="${page.description(config)}">
+  <link rel="canonical" href="${config.publicUrl}/${page.slug}">
   <meta name="theme-color" content="#FBF7EF">
   <link rel="icon" href="/favicon.ico" sizes="48x48">
-  <link rel="icon" href="/img/favicon-64.png" type="image/png" sizes="64x64">
+  <link rel="icon" href="/img/favicon-96.png" type="image/png" sizes="96x96">
+  <link rel="icon" href="/img/favicon-192.png" type="image/png" sizes="192x192">
   <link rel="apple-touch-icon" href="/img/apple-touch-icon.png">
   <link rel="preload" href="/fonts/bricolage-latin.woff2" as="font" type="font/woff2" crossorigin>
   <link rel="preload" href="/fonts/archivo-latin-wdth.woff2" as="font" type="font/woff2" crossorigin>

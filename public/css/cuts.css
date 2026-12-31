@@ -1,0 +1,131 @@
+/* Meat pages (/chicken, /mutton, /fish, /rate-today, /cuts/...).
+
+   Loaded after app.css and reuses its tokens. The idea is the butcher's rate
+   board: prices are the picture. Cuts hang in ruled rows with their four pack
+   prices set large, and the full price list is chalked on the black board. */
+
+.cuts-page { background: var(--paper); }
+.cuts { padding-top: 1.25rem; padding-bottom: 4.5rem; outline: none; }
+.cuts section { margin-top: 3rem; }
+.cuts a:not(.btn) { color: inherit; text-decoration-color: var(--accent); text-decoration-thickness: 1.5px; text-underline-offset: 3px; }
+.cuts .section-title { margin-bottom: 0.9rem; }
+.cuts p { max-width: 62ch; }
+.cuts p + p { margin-top: 0.8rem; }
+
+/* ---------- Header: the meats, always one tap apart ---------- */
+.kinds ul { list-style: none; margin: 0; padding: 0; display: flex; gap: clamp(0.8rem, 3.4vw, 1.75rem); }
+.kinds a {
+  display: block; padding: 0.65rem 0 0.5rem; border-bottom: 2.5px solid transparent;
+  color: var(--ink-soft); font-weight: 600; font-size: 0.95rem; text-decoration: none; transition: color 0.15s, border-color 0.15s;
+}
+.kinds a:hover { color: var(--ink); }
+.kinds a[aria-current='page'] { color: var(--ink); border-bottom-color: var(--accent); }
+@media (max-width: 519px) { .cuts-page .brand__name { display: none; } }
+
+.crumbs ol { list-style: none; margin: 0; padding: 0; display: flex; flex-wrap: wrap; font-size: 0.88rem; color: var(--ink-soft); }
+.crumbs li + li::before { content: '/'; margin: 0 0.5rem; color: var(--rule); }
+
+/* ---------- Opening ---------- */
+.cuts__head { display: grid; gap: 1.25rem; padding-top: 1.25rem; }
+.cuts__head h1 { font-size: clamp(2.6rem, 9vw, 5rem); font-stretch: 75%; letter-spacing: -0.035em; line-height: 0.94; max-width: 12ch; text-wrap: balance; }
+.cuts__intro { display: grid; gap: 1.25rem; justify-items: start; align-content: end; font-size: 1.08rem; }
+.cuts__none { padding: 0.9rem 1.1rem; background: var(--lemon); border-radius: var(--radius); font-weight: 600; }
+@media (min-width: 900px) {
+  .cuts { padding-top: 1.75rem; }
+  .cuts__head { grid-template-columns: minmax(0, 7fr) minmax(0, 5fr); gap: 3rem; padding-top: 2rem; }
+}
+
+/* ---------- Pack prices ---------- */
+.packs { margin: 0; display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); border: 1px solid var(--rule); border-radius: var(--radius); background: var(--paper-bright); }
+.packs > div { padding: 0.5rem 0.35rem; text-align: center; }
+.packs > div + div { border-left: 1px solid var(--rule); }
+.packs dt { font-size: 0.8rem; color: var(--ink-soft); }
+.packs dd { margin: 0; font-weight: 700; font-size: 1.08rem; font-variant-numeric: tabular-nums; }
+
+/* ---------- One row per cut ---------- */
+.cut-rows { list-style: none; margin: 0; padding: 0; border-top: 1.5px solid var(--ink); }
+.cut-row {
+  display: grid; grid-template-columns: 6.25rem minmax(0, 1fr); gap: 0.85rem 1rem; align-items: start;
+  padding: 1.15rem 0; border-bottom: 1px solid var(--rule);
+}
+.cut-row__photo { aspect-ratio: 1; border-radius: 8px; overflow: hidden; background: var(--surface); }
+.cut-row__photo img { width: 100%; height: 100%; object-fit: cover; }
+.cut-row h3 { font-size: 1.35rem; font-stretch: 80%; }
+.cut-row h3 a { text-decoration: none; }
+.cut-row h3 a:hover { text-decoration: underline; }
+.cut-row__what p { margin-top: 0.3rem; font-size: 0.95rem; }
+.cut-row__what p + p { margin-top: 0.15rem; }
+.cut-row__aka { color: var(--ink-soft); }
+.cut-row .packs, .cut-row__go { grid-column: 1 / -1; }
+.cut-row__out { font-weight: 700; color: var(--ink-soft); font-size: 0.92rem; }
+.is-soldout img { filter: grayscale(1) opacity(0.6); }
+.cut-row.is-soldout .packs dd { color: var(--ink-soft); }
+@media (min-width: 900px) {
+  .cut-row { grid-template-columns: 7.5rem minmax(0, 1fr) 21rem 7.5rem; gap: 1.75rem; align-items: center; }
+  .cut-row .packs, .cut-row__go { grid-column: auto; }
+  .cut-row__go { justify-self: end; text-align: right; }
+}
+
+/* ---------- Two columns of plain facts ---------- */
+.cuts__pair { display: grid; gap: 0 clamp(2.5rem, 7vw, 6rem); }
+@media (min-width: 900px) { .cuts__pair { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+.cut-facts, .cut__notes { margin: 0; border-top: 1px solid var(--rule); }
+.cut-facts > div, .cut__notes > div { display: grid; gap: 0.1rem; padding: 0.75rem 0; border-bottom: 1px solid var(--rule); }
+.cut-facts dt, .cut__notes dt { font-size: 0.88rem; font-weight: 600; color: var(--ink-soft); }
+.cut-facts dd, .cut__notes dd { margin: 0; }
+@media (min-width: 560px) { .cut-facts > div, .cut__notes > div { grid-template-columns: 9.5rem 1fr; gap: 1rem; } }
+
+.amount { width: 100%; margin-top: 1.1rem; border-collapse: collapse; font-variant-numeric: tabular-nums; }
+.amount caption { text-align: left; padding-bottom: 0.5rem; font-size: 0.88rem; font-weight: 600; color: var(--ink-soft); }
+.amount th, .amount td { padding: 0.6rem 0; text-align: left; border-bottom: 1px solid var(--rule); font-weight: 400; }
+.amount thead th { font-size: 0.88rem; font-weight: 600; color: var(--ink-soft); border-top: 1px solid var(--rule); }
+.amount td:last-child, .amount th:last-child { text-align: right; }
+.amount tbody td:last-child { font-weight: 700; }
+
+.cut-links { list-style: none; margin: 0; padding: 0; border-top: 1px solid var(--rule); }
+.cut-links li { display: flex; justify-content: space-between; gap: 1rem; border-bottom: 1px solid var(--rule); }
+.cut-links a { flex: 1; padding: 0.7rem 0; font-weight: 600; }
+.cut-links span { padding: 0.7rem 0; color: var(--ink-soft); font-variant-numeric: tabular-nums; white-space: nowrap; }
+
+/* ---------- The black rate board ---------- */
+.board { padding: 0.5rem 1.1rem 1.4rem; background: var(--ink); color: var(--paper); border-radius: var(--radius-lg); }
+.board__table { width: 100%; margin-top: 1.4rem; border-collapse: collapse; font-variant-numeric: tabular-nums; }
+.board__table caption { text-align: left; padding-bottom: 0.4rem; font-family: var(--font-display); font-weight: 700; font-stretch: 76%; font-size: 1.9rem; letter-spacing: -0.02em; color: var(--readout); }
+.board__table caption a { text-decoration: none; }
+.board__table caption a:hover { text-decoration: underline; }
+.board__table th, .board__table td { padding: 0.65rem 0; border-top: 1px solid #3A322B; text-align: right; font-weight: 600; }
+.board__table th:first-child { text-align: left; }
+.board__table thead th { font-size: 0.85rem; color: #CFC6BA; }
+.board__table td:last-child { font-weight: 800; }
+.board__table small { color: #CFC6BA; font-weight: 400; }
+.board__table .is-soldout td { color: #9C9286; }
+@media (min-width: 700px) {
+  .board { padding: 1rem 2.25rem 2.25rem; }
+  .board__table th:first-child { width: 42%; }
+  .board__table tbody th, .board__table td { font-size: 1.1rem; }
+}
+/* On a phone the cut gets its own line above its four prices */
+@media (max-width: 699px) {
+  .board__table { display: block; }
+  .board__table caption, .board__table thead, .board__table tbody { display: block; }
+  .board__table tr { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); border-top: 1px solid #3A322B; padding: 0.6rem 0; }
+  .board__table th, .board__table td { border: 0; padding: 0.1rem 0; text-align: left; }
+  .board__table tbody th { grid-column: 1 / -1; }
+  .board__table thead th:first-child { display: none; }
+}
+
+/* ---------- One cut ---------- */
+.cut { display: grid; gap: 1.5rem; padding-top: 1.25rem; }
+.cut__photo { aspect-ratio: 4 / 3; border-radius: var(--radius-lg); overflow: hidden; background: var(--surface); }
+.cut__photo img { width: 100%; height: 100%; object-fit: cover; }
+.cut__main { display: grid; gap: 1rem; align-content: start; justify-items: start; }
+.cut__main h1 { font-size: clamp(2.3rem, 7vw, 3.8rem); font-stretch: 75%; letter-spacing: -0.03em; line-height: 0.96; text-wrap: balance; }
+.cut__main .packs, .cut__main .cut__notes { width: 100%; }
+.cut__main .packs dd { font-size: 1.3rem; }
+.cut__main .cuts__none, .cut__main .cut-row__aka { margin: 0; }
+.cut__desc { font-size: 1.08rem; }
+@media (min-width: 900px) { .cut { grid-template-columns: minmax(0, 6fr) minmax(0, 5fr); gap: 3.5rem; padding-top: 1.75rem; } }
+
+/* ---------- Hindi ---------- */
+.cuts__hindi { padding-top: 2rem; border-top: 1px solid var(--rule); font-family: var(--font), 'Noto Sans Devanagari', 'Nirmala UI', sans-serif; line-height: 1.75; }
+.cuts__hindi h2 { font-family: inherit; font-size: clamp(1.4rem, 4vw, 1.8rem); font-stretch: 100%; letter-spacing: 0; line-height: 1.35; margin-bottom: 0.5rem; }

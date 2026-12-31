@@ -1,10 +1,10 @@
 'use strict';
 /**
- * Search engines: /robots.txt, /sitemap.xml, and the storefront page with what
+ * Search engines: /robots.txt, /sitemap.xml (with the meat pages of src/cuts), and the storefront page with what
  * a crawler needs filled in on the server (the page itself builds the counter
  * with JavaScript):
  *   - a canonical link, so every copy of the page counts for one address;
- *   - ButcherShop structured data (name, city, hours, contact, today's cuts);
+ *   - structured data for the site and the shop (name, city, hours, contact, today's cuts);
  *   - a plain-text "fresh meat delivery in <city>" section with the shop's real facts.
  * Everything comes from the shop's settings and products, never made-up claims.
  */
@@ -13,6 +13,7 @@ const path = require('path');
 const express = require('express');
 const { clockLabel } = require('./lib/hours');
 const { MAX_ORDER_GRAMS } = require('./lib/pricing');
+const { cutPages, cutPath, shelves, tidy } = require('./cuts');
 
 const PUBLIC_DIR = path.join(__dirname, '..', 'public');
 const INDEX_FILE = path.join(PUBLIC_DIR, 'index.html');
@@ -48,8 +49,7 @@ function paymentWords(config) {
 
 function structuredData(config, base, products) {
   const shop = {
-    '@context': 'https://schema.org',
-    '@type': 'ButcherShop',
+    '@type': 'GroceryStore', // schema.org has no butcher type; this is the closest one Google knows
     '@id': `${base}/#shop`,
     name: config.shopName,
     url: `${base}/`,
@@ -82,18 +82,26 @@ function structuredData(config, base, products) {
     .filter((p) => p.isAvailable)
     .map((p) => ({
       '@type': 'Offer',
-      itemOffered: { '@type': 'Product', name: p.name, ...(p.description ? { description: p.description } : {}) },
+      url: `${base}${cutPath(p)}`,
+      itemOffered: { '@type': 'Product', name: tidy(p.name), ...(p.description ? { description: p.description } : {}) },
       priceSpecification: { '@type': 'UnitPriceSpecification', price: p.pricePerKg, priceCurrency: 'INR', unitCode: 'KGM' },
       availability: 'https://schema.org/InStock',
     }));
+  const perKg = products.filter((p) => p.isAvailable).map((p) => p.pricePerKg);
+  if (perKg.length) shop.priceRange = `${rupees(Math.min(...perKg))} to ${rupees(Math.max(...perKg))} a kg`;
   if (offers.length) shop.hasOfferCatalog = { '@type': 'OfferCatalog', name: 'Fresh meat', itemListElement: offers };
-  return shop;
+  // The site's name as Google should show it above the results.
+  const site = { '@type': 'WebSite', '@id': `${base}/#site`, name: config.shopName, alternateName: `${config.shopName} ${config.shopCity}`, url: `${base}/`, publisher: { '@id': shop['@id'] } };
+  return { '@context': 'https://schema.org', '@graph': [shop, site] };
 }
 
 /** The visible section: questions people search for, answered with the shop's own settings. */
 function localSection(config, products) {
   const city = escapeHtml(config.shopCity);
-  const names = [...new Set(products.filter((p) => p.isAvailable).map((p) => p.name))];
+  const link = (path, text) => `<a href="${escapeHtml(path)}">${escapeHtml(text)}</a>`;
+  const all = shelves(products);
+  const kinds = all.map((s) => link(s.path, s.noun));
+  const names = all.flatMap((s) => s.products.filter((p) => p.isAvailable).map((p) => link(cutPath(p), tidy(p.name))));
   const fee = config.deliveryFeeRupees ? `Delivery costs ${rupees(config.deliveryFeeRupees)}.` : 'Delivery is free.';
   const bulk = config.bulkOrderPhone
     ? ` For more than ${MAX_KG} kg (parties, functions, caterers and restaurants), call or WhatsApp ${escapeHtml(config.bulkOrderPhone)} for a bulk order.`
@@ -101,12 +109,12 @@ function localSection(config, products) {
   const qa = [
     [
       `Do you deliver fresh meat in ${city}?`,
-      `Yes. ${escapeHtml(config.shopName)} is a meat shop in ${city} selling chicken, mutton and fish. Order here and we clean and cut it by hand after you order, then bring it to your door. ${fee}`,
+      `Yes. ${escapeHtml(config.shopName)} is a meat shop in ${city} selling ${kinds.length ? listWords(kinds) : 'chicken, mutton and fish'}. Order here and we clean and cut it by hand after you order, then bring it to your door. ${fee}`,
     ],
     names.length
       ? [
           'Which cuts can I order?',
-          `On the counter today: ${escapeHtml(listWords(names))}. Each item shows its price for 250 g, 500 g, 750 g and 1 kg packs.`,
+          `On the counter today: ${listWords(names)}. Each has its own price for 250 g, 500 g, 750 g and 1 kg packs: see ${link('/rate-today', "today's rates")}.`,
         ]
       : null,
     [
@@ -147,15 +155,23 @@ function createSeoRouter(config, services) {
 
   router.get('/robots.txt', (_req, res) => {
     res.type('text/plain').set('Cache-Control', 'public, max-age=3600');
-    res.send(['User-agent: *', 'Allow: /', 'Disallow: /api/', 'Disallow: /uploads/', '', `Sitemap: ${base}/sitemap.xml`, ''].join('\n'));
+    // Google draws the page like a browser does, so it needs the product list and
+    // the shop settings; product photos stay open for image search.
+    res.send(['User-agent: *', 'Allow: /api/products', 'Allow: /api/config', 'Disallow: /api/', '', `Sitemap: ${base}/sitemap.xml`, ''].join('\n'));
   });
 
   router.get('/sitemap.xml', (_req, res) => {
-    const urls = [`${base}/`, ...POLICY_SLUGS.map((s) => `${base}/${s}`)];
+    const pages = cutPages(services.products.list());
+    const newest = Math.max(0, ...pages.map((p) => p.updatedAt || 0));
+    const urls = [{ path: '/', updatedAt: newest }, ...pages, ...POLICY_SLUGS.map((s) => ({ path: `/${s}` }))];
     res.type('application/xml').set('Cache-Control', 'public, max-age=3600');
     res.send(
-      `<?xml version="1.0" encoding="UTF-8"?>\n<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">\n${urls
-        .map((u) => `  <url><loc>${escapeHtml(u)}</loc></url>`)
+      `<?xml version="1.0" encoding="UTF-8"?>\n<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9" xmlns:image="http://www.google.com/schemas/sitemap-image/1.1">\n${urls
+        .map((u) => {
+          const lastmod = u.updatedAt ? `<lastmod>${new Date(u.updatedAt).toISOString()}</lastmod>` : '';
+          const image = u.image ? `<image:image><image:loc>${escapeHtml(base + u.image)}</image:loc></image:image>` : '';
+          return `  <url><loc>${escapeHtml(base + u.path)}</loc>${lastmod}${image}</url>`;
+        })
         .join('\n')}\n</urlset>\n`,
     );
   });
@@ -174,11 +190,19 @@ function createSeoRouter(config, services) {
       return next(err);
     }
     const head = `  <link rel="canonical" href="${escapeHtml(base)}/">\n  <script type="application/ld+json">${scriptJson(structuredData(config, base, products))}</script>\n</head>`;
-    page = page.replace('</head>', head).replace('<!--seo:local-->', localSection(config, products));
+    const links = cutPages(products)
+      .filter((p) => p.group)
+      .map((p) => `<li><a href="${p.path}">${escapeHtml(p.label)}</a></li>`)
+      .join('');
+    // Functions, not strings: "$" in a product name must stay a plain character.
+    page = page
+      .replace('</head>', () => head)
+      .replace('<!--seo:local-->', () => localSection(config, products))
+      .replace('<!--seo:links-->', () => links);
     res.set('Cache-Control', 'no-cache').type('html').send(page);
   });
 
   return router;
 }
 
-module.exports = { createSeoRouter, structuredData, localSection };
+module.exports = { createSeoRouter, structuredData, localSection, paymentWords };

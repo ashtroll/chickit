@@ -26,7 +26,8 @@ const { securityHeaders, corsAndOriginGuard } = require('./middleware/security')
 const { requestLogger, apiNotFound, errorHandler } = require('./middleware/errors');
 const { createApiRouter } = require('./routes');
 const { createPolicyRouter } = require('./policies');
-const { createSeoRouter } = require('./seo');
+const { createSeoRouter, paymentWords } = require('./seo');
+const { createCutsRouter } = require('./cuts');
 const { createMapFrameRouter } = require('./mapframe');
 
 const PUBLIC_DIR = path.join(__dirname, '..', 'public');
@@ -135,6 +136,8 @@ async function createApp(config, { logger = createLogger(config.logLevel), fetch
   app.use(createMapFrameRouter(config));
   // robots.txt, sitemap.xml and the storefront page with its search-engine extras.
   app.use(createSeoRouter(config, services));
+  // One page per meat and per cut, and today's price list.
+  app.use(createCutsRouter(config, services, { paymentWords, clock }));
 
   app.use(
     express.static(PUBLIC_DIR, {

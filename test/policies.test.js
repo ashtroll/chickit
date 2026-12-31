@@ -65,7 +65,7 @@ test('pages still read correctly before the shop details are filled in', async (
   assert.ok(!delivery.includes('Delivery hours'), 'empty rows are left out');
   const contact = (await t.request('GET', '/contact')).text;
   assert.match(contact, /contact the shop/);
-  assert.match(contact, /11 December 2026/);
+  assert.match(contact, /31 December 2026/);
 });
 
 test('the storefront links to every policy page', async () => {

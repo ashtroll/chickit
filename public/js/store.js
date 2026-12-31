@@ -1017,6 +1017,18 @@ function resumeChangedPayment() {
   alertBox.hidden = false;
 }
 
+// ---------------- Links to one cut ----------------
+/** "/?cut=12" (from the meat pages) opens the counter at that cut; "/?cut=all" at the top of it. */
+function showLinkedCut() {
+  const wanted = new URLSearchParams(location.search).get('cut');
+  if (!wanted) return;
+  history.replaceState(null, '', location.pathname + location.hash); // a reload should not jump again
+  if (!$('#cart-drawer').hidden) return;
+  const card = state.cards.get(Number(wanted))?.root;
+  (card || $('#menu')).scrollIntoView({ block: card ? 'center' : 'start' });
+  card?.classList.add('is-linked');
+}
+
 // ---------------- Ordering hours ----------------
 // The shop takes orders only in its hours (6 am to 9 pm). Outside them the
 // counter stays open for browsing and filling the cart; checkout waits.
@@ -1247,6 +1259,7 @@ export async function startStore() {
   renderActiveOrderBanner();
   await loadProducts();
   resumeChangedPayment();
+  showLinkedCut();
 }
 
 export function stopStore() {
