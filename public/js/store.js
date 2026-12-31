@@ -7,7 +7,7 @@ import { el, $, api, ApiError, formatINR, formatKg, uuid, toast, withBusy, showF
 const CART_KEY = 'chickit.cart.v2'; // productId -> grams
 const OLD_CART_KEY = 'chickit.cart.v1'; // productId -> half-kg units, from before 250 g packs
 const ORDERS_KEY = 'chickit.orders.v1';
-const CHANGE_PAYMENT_KEY = 'chickit.changePayment'; // order page -> counter: { token, items: { productId: grams } }
+const CHANGE_PAYMENT_KEY = 'chickit.changePayment'; // order page -> counter: { token, items: { productId: grams }, payOnDelivery }
 const VERIFIED_KEY = 'chickit.phoneVerification';
 const LAST_ORDER_KEY = 'chickit.lastOrder.v2'; // productId -> grams of the last order placed here
 const DETAILS_KEY = 'chickit.details.v1'; // delivery details, only if the customer chose to save them
@@ -531,6 +531,7 @@ function closeCart() {
   $('#cart-open').setAttribute('aria-expanded', 'false');
   document.body.style.overflow = '';
   document.removeEventListener('keydown', trapFocus);
+  $('#cart-notice').hidden = true;
   showCartStep();
   if (lastFocus?.isConnected) lastFocus.focus();
 }
@@ -551,6 +552,7 @@ function showCheckoutStep() {
   $('#place-order').hidden = false;
   $('#cart-title').textContent = 'Checkout';
   $('#cart-drawer').classList.add('is-checkout');
+  $('#cart-notice').hidden = true;
   $('#checkout-alert').hidden = true;
   const form = $('#checkout-form');
   const firstEmpty = ['customerName', 'phone', 'address'].map((n) => form.elements[n]).find((f) => !f.value.trim());
@@ -972,9 +974,9 @@ async function cancelUnpaid(token) {
 }
 
 /**
- * Back from an unpaid order whose customer chose to pay another way (the order
- * page cancelled it): its items go back in the cart and checkout opens, with
- * pay on delivery picked when the shop allows it for this total.
+ * Back from an unpaid order that the order page cancelled: its items go back in
+ * the cart. If the customer chose pay on delivery and this total is within the
+ * shop's limit, checkout opens with it picked; otherwise they stay in the cart.
  */
 function resumeChangedPayment() {
   let handoff = null;
@@ -997,15 +999,21 @@ function resumeChangedPayment() {
     toast('Those items are not on the counter today. Your earlier order was cancelled and nothing was charged.', 'error', 6000);
     return;
   }
-  openCart();
-  if ($('#cart-checkout').disabled) return; // sold out or closed: the cart says why
-  showCheckoutStep();
+  openCart(); // also applies the limit to the options below, at today's prices
   const onDelivery = ['cod', 'upi_on_delivery']
     .map((m) => document.querySelector(`.pay-option[data-method="${m}"]:not([hidden]) input:not(:disabled)`))
     .find(Boolean);
-  if (onDelivery) onDelivery.checked = true;
+  // The cart itself says why checkout is off when something is sold out or the shop is closed.
+  if (!handoff.payOnDelivery || !onDelivery || $('#cart-checkout').disabled) {
+    const notice = $('#cart-notice'); // in the cart, not a toast: a toast would cover the total and Checkout
+    notice.textContent = 'Your unpaid order was cancelled and nothing was charged. Your items are back in the cart.';
+    notice.hidden = false;
+    return;
+  }
+  showCheckoutStep();
+  onDelivery.checked = true;
   const alertBox = $('#checkout-alert');
-  alertBox.textContent = 'Your unpaid order was cancelled and nothing was charged. Choose how to pay, then place the order again.';
+  alertBox.textContent = 'Pay on delivery is picked. Your unpaid online order was cancelled and nothing was charged. Tap "Place order" to confirm.';
   alertBox.hidden = false;
 }
 

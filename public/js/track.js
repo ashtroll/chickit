@@ -125,8 +125,8 @@ function payBox(order, token) {
   const change = el('button', {
     type: 'button',
     class: 'btn btn--outline btn--lg',
-    text: onDelivery ? 'Pay on delivery instead' : 'Change payment method',
-    onclick: (event) => withBusy(event.currentTarget, () => changePayment(token)),
+    text: onDelivery ? 'Pay on delivery instead' : 'Cancel and return to cart',
+    onclick: (event) => withBusy(event.currentTarget, () => leaveUnpaid(token, onDelivery)),
   });
   return el(
     'section',
@@ -134,23 +134,23 @@ function payBox(order, token) {
     el('h2', { id: 'track-pay-title' }, 'Payment not completed'),
     el('p', {}, 'Your order is saved but the shop starts only after payment. Unpaid orders are cancelled automatically after a while.'),
     el('div', { class: 'track__pay-actions' }, button, change),
-    onDelivery ? el('p', { class: 'field__hint' }, onDeliveryHint()) : null,
+    el('p', { class: 'field__hint' }, onDelivery ? onDeliveryHint() : backToCartHint()),
   );
 }
 
-/** The shop's payment options, for the "pay another way" button. */
+/** The shop's payment options: they decide what an unpaid order may do besides "Pay now". */
 let trackConfig = {};
 async function loadTrackConfig() {
   try {
     trackConfig = await api('/api/config', { retries: 1 });
   } catch {
-    /* the button still works, with a general label */
+    /* without the limit, the page only offers the way back to the cart */
   }
 }
+const offersPayOnDelivery = () => ['cod', 'upi_on_delivery'].some((m) => (trackConfig.paymentMethods || []).includes(m));
 function payOnDeliveryAllowed(total) {
-  const methods = trackConfig.paymentMethods || [];
   const max = trackConfig.codMaxAmount || 0;
-  return (methods.includes('cod') || methods.includes('upi_on_delivery')) && (!max || total <= max);
+  return offersPayOnDelivery() && (!max || total <= max);
 }
 function onDeliveryHint() {
   const methods = trackConfig.paymentMethods || [];
@@ -159,11 +159,17 @@ function onDeliveryHint() {
   return `${max ? `Orders up to ${formatINR(max)}` : 'Orders'} can be paid in ${how} when the order arrives.`;
 }
 
+function backToCartHint() {
+  const limit = offersPayOnDelivery() ? `Pay on delivery is only for orders up to ${formatINR(trackConfig.codMaxAmount)}. ` : '';
+  return `${limit}If you cancel, these items go back in your cart.`;
+}
+
 /**
  * Cancels the unpaid order (nothing was charged) and goes back to the counter
- * with the same items in the cart, so the customer can choose another way to pay.
+ * with the same items in the cart. Within the pay on delivery limit the counter
+ * opens checkout with that picked; above it, the customer lands in the cart.
  */
-async function changePayment(token) {
+async function leaveUnpaid(token, payOnDelivery) {
   let result;
   let lines = [];
   try {
@@ -180,7 +186,7 @@ async function changePayment(token) {
   }
   const items = Object.fromEntries(lines.map((i) => [i.productId, i.grams]));
   try {
-    sessionStorage.setItem('chickit.changePayment', JSON.stringify({ token, items }));
+    sessionStorage.setItem('chickit.changePayment', JSON.stringify({ token, items, payOnDelivery }));
   } catch {
     /* storage blocked: the counter opens with whatever cart it has */
   }
@@ -320,7 +326,7 @@ export function startTrack(token, shopPhone = '') {
   root.replaceChildren(el('p', { class: 'notice' }, 'Loading your order…'));
   root.focus();
   let lastStage = null;
-  loadTrackConfig().then(() => {
+  const configReady = loadTrackConfig().then(() => {
     if (!shopPhone) shopPhone = trackConfig.shopPhone || '';
   });
   const mine = createPoller(
@@ -328,6 +334,7 @@ export function startTrack(token, shopPhone = '') {
       const order = await api(`/api/orders/${encodeURIComponent(token)}`, { retries: 1 });
       if (lastStage && lastStage !== order.stage) toast('Your order status has been updated.', 'success');
       lastStage = order.stage;
+      if (awaitingPayment(order)) await configReady; // the order's total against the shop's limit picks the button
       if (poller !== mine) return; // navigated away while the request was in flight
       render(order, token, shopPhone);
       if (order.isClosed) mine.stop();
