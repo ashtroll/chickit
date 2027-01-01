@@ -1,5 +1,5 @@
 // Order confirmation + live tracking (#track/<token>). Polls every 5 s until the order is closed.
-import { el, $, api, formatINR, formatKg, formatTime, formatDateTime, createPoller, toast, withBusy, PAYMENT_LABELS, JUST_PLACED_KEY, telHref, orderSummary } from './lib.js';
+import { el, $, api, formatINR, formatKg, formatTime, formatDateTime, createPoller, toast, withBusy, PAYMENT_LABELS, isExpectingPayment, openThankYou, telHref, orderSummary } from './lib.js';
 import { payForOrder } from './pay.js';
 
 const STAGES = [
@@ -10,7 +10,7 @@ const STAGES = [
 ];
 
 let poller = null;
-let firstLoad = true;
+let thanks = false; // this visit is the thank-you page of a new order
 let currentShopPhone = '';
 
 /** Customers control marketing consent here (DPDP Act: withdrawing must be as easy as giving). */
@@ -216,11 +216,11 @@ function refundNotice(order) {
   return null;
 }
 
-function heading(order, isNew) {
+function heading(order) {
   if (awaitingPayment(order)) return 'Complete your payment';
   if (order.stage === 'cancelled') return 'This order was cancelled';
   if (order.stage === 'delivered') return 'Delivered. Thank you!';
-  return isNew ? 'Order placed!' : 'Your order';
+  return thanks && order.stage === 'placed' ? 'Thank you! Your order is placed.' : 'Your order';
 }
 
 function trackingLinkBox(link) {
@@ -249,7 +249,11 @@ function trackingLinkBox(link) {
 }
 
 function render(order, token, shopPhone) {
-  const isNew = firstLoad && sessionStorage.getItem(JUST_PLACED_KEY) === token;
+  // An online order made on this device has just been paid: thank them, once.
+  if (order.paymentStatus === 'paid' && order.stage !== 'cancelled' && isExpectingPayment(token) && openThankYou(token, { replace: true })) {
+    stopTrack();
+    return;
+  }
 
   // replaceChildren() would print null as text, so drop the empty slots first.
   currentShopPhone = shopPhone;
@@ -262,8 +266,8 @@ function render(order, token, shopPhone) {
         : 'The shop cancelled this order.';
   const refund = refundNotice(order);
   const parts = [
-    isNew && order.stage === 'placed' && !unpaid ? el('p', { class: 'track__eyebrow' }, 'We have received your order') : null,
-    el('h1', { class: 'track__title' }, heading(order, isNew)),
+    thanks && order.stage === 'placed' && !unpaid ? el('p', { class: 'track__eyebrow' }, 'We have received your order') : null,
+    el('h1', { class: 'track__title' }, heading(order)),
     // The customer sees what they ordered; the order number is on the receipt.
     el('p', { class: 'track__meta' }, el('span', { class: 'track__summary' }, orderSummary(order.items)), `Placed ${formatDateTime(order.createdAt)}`),
     order.stage === 'cancelled'
@@ -315,13 +319,11 @@ function render(order, token, shopPhone) {
     order.isClosed ? null : el('p', { class: 'track__poll', id: 'track-poll' }, 'This page updates by itself every few seconds.'),
   ];
   $('#track-root').replaceChildren(...parts.filter(Boolean));
-  if (isNew) sessionStorage.removeItem(JUST_PLACED_KEY);
-  firstLoad = false;
 }
 
-export function startTrack(token, shopPhone = '') {
+export function startTrack(token, shopPhone = '', { thanks: isThankYou = false } = {}) {
   stopTrack();
-  firstLoad = true;
+  thanks = isThankYou;
   const root = $('#track-root');
   root.replaceChildren(el('p', { class: 'notice' }, 'Loading your order…'));
   root.focus();

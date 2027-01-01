@@ -1035,6 +1035,13 @@ new one can be drawn right up to its neighbours.
   per zone; Admin > Riders shows trips and orders per trip.
 
 
+### Thank-you page (`/order-confirmed`)
+
+Opens once per order, when it is placed: at once for pay on delivery, after the payment arrives for online orders.
+It is the page to give Google Ads as the "purchase" page. It shows the order and never changes it. The address turns
+into the order's tracking link straight away, so a refresh does not count a second sale; anyone who opens it without
+a new order gets the shop. The code is in `public/js/lib.js` (`openThankYou`, `takeThankYou`).
+
 ### Pages for search engines
 
 `/chicken`, `/mutton`, `/fish`, `/rate-today` and one page per cut (`/cuts/<id>-<name>`) are built from the live

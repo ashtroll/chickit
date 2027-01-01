@@ -2,7 +2,7 @@
 import { takePayment } from './pay.js';
 import { pickLocation } from './mappin.js';
 import { insideAny } from './geo.js';
-import { el, $, api, ApiError, formatINR, formatKg, uuid, toast, withBusy, showFieldErrors, JUST_PLACED_KEY, telHref, whatsappHref, orderSummary } from './lib.js';
+import { el, $, api, ApiError, formatINR, formatKg, uuid, toast, withBusy, showFieldErrors, expectPayment, openThankYou, telHref, whatsappHref, orderSummary } from './lib.js';
 
 const CART_KEY = 'chickit.cart.v2'; // productId -> grams
 const OLD_CART_KEY = 'chickit.cart.v1'; // productId -> half-kg units, from before 250 g packs
@@ -811,14 +811,15 @@ async function submitOrder(event) {
         retries: 2,
       });
       rememberOrder(result.order, result.trackingToken);
-      sessionStorage.setItem(JUST_PLACED_KEY, result.trackingToken);
       storeDetails(values);
       try {
         localStorage.setItem(LAST_ORDER_KEY, JSON.stringify(Object.fromEntries(state.cart)));
       } catch {
         /* storage blocked */
       }
+      let placed = true;
       if (result.order.paymentStatus === 'pending') {
+        expectPayment(result.trackingToken);
         // The order is saved but unpaid, and the shop cannot see it yet.
         // Paid: go to the order page. Closed the payment window, or the payment
         // page would not open: cancel the order, keep the cart, stay here.
@@ -835,7 +836,6 @@ async function submitOrder(event) {
         }
         if ((outcome === 'dismissed' || outcome === 'unavailable') && (await cancelUnpaid(result.trackingToken)) !== 'paid') {
           forgetOrder(result.trackingToken);
-          sessionStorage.removeItem(JUST_PLACED_KEY);
           state.idempotencyKey = null; // the next tap is a new order
           alertBox.textContent =
             outcome === 'dismissed'
@@ -845,6 +845,7 @@ async function submitOrder(event) {
           alertBox.scrollIntoView({ block: 'nearest' });
           return;
         }
+        placed = outcome !== 'check'; // still being checked: the order page thanks them once it is paid
       }
       state.cart.clear();
       state.idempotencyKey = null;
@@ -856,7 +857,7 @@ async function submitOrder(event) {
       closeCart();
       renderCart();
       for (const id of state.cards.keys()) updateCard(id);
-      location.hash = `#track/${result.trackingToken}`;
+      if (!placed || !openThankYou(result.trackingToken)) location.hash = `#track/${result.trackingToken}`;
     } catch (err) {
       if (!(err instanceof ApiError) || err.isNetwork || err.status >= 500) {
         alertBox.textContent = `${err.message} Your order was not confirmed yet. Tap "Place order" again; you will not be charged twice.`;

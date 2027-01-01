@@ -87,3 +87,22 @@ test('no phone or address is invented when the shop has not set them', async (tt
   assert.equal(shop.address.streetAddress, undefined);
   assert.equal(shop.url, 'https://chickit.app/'); // the default public address
 });
+
+test('the thank-you page opens for customers but never appears in search results', async (tt) => {
+  const t = await startServer({ PUBLIC_URL: 'https://shop.example' });
+  tt.after(() => t.close());
+
+  const page = await t.request('GET', '/order-confirmed');
+  assert.equal(page.status, 200);
+  assert.match(page.headers.get('content-type'), /text\/html/);
+  assert.equal(page.headers.get('x-robots-tag'), 'noindex');
+  assert.ok(page.text.includes('<meta name="robots" content="noindex">'));
+  assert.ok(page.text.includes('<title>Thank you for your order | Chickit</title>'));
+  assert.ok(page.text.includes('id="view-track"'));
+  assert.ok(!page.text.includes('rel="canonical"'));
+  assert.ok(!page.text.includes('application/ld+json'));
+  assert.ok(!page.text.includes('<!--seo:'));
+
+  assert.ok(!(await t.request('GET', '/sitemap.xml')).text.includes('order-confirmed'));
+  assert.equal((await t.request('GET', '/')).headers.get('x-robots-tag'), null);
+});

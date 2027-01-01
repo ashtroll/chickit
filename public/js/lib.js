@@ -77,8 +77,60 @@ export function paymentSummary(order) {
   return `Online: ${PAYMENT_STATUS_LABELS[order.paymentStatus] || order.paymentStatus}`;
 }
 
-/** sessionStorage key holding the tracking token of the order placed in this tab. */
-export const JUST_PLACED_KEY = 'chickit.justPlaced';
+// ---------------- Thank-you page ----------------
+// Google Ads counts a sale when /order-confirmed opens, so it must open once per
+// order, and only when the order is placed: at once for pay on delivery, after the
+// money arrives for online orders. It only reads the order, it never changes it.
+export const THANK_YOU_PATH = '/order-confirmed';
+const THANKS_KEY = 'chickit.justPlaced'; // sessionStorage: token of the order to thank for
+const UNPAID_KEY = 'chickit.unpaid.v1'; // localStorage: tokens of online orders not seen paid yet
+
+function unpaidOrders() {
+  try {
+    const list = JSON.parse(localStorage.getItem(UNPAID_KEY) || '[]');
+    return Array.isArray(list) ? list : [];
+  } catch {
+    return [];
+  }
+}
+function saveUnpaid(list) {
+  try {
+    localStorage.setItem(UNPAID_KEY, JSON.stringify(list.slice(0, 5)));
+    return true;
+  } catch {
+    return false; // storage blocked
+  }
+}
+/** An online order was made here: it gets its thank-you page once it is paid. */
+export const expectPayment = (token) => saveUnpaid([token, ...unpaidOrders().filter((t) => t !== token)]);
+export const isExpectingPayment = (token) => unpaidOrders().includes(token);
+
+/**
+ * Opens the thank-you page for a placed order. The token travels in sessionStorage,
+ * never in the address, because it opens the customer's order. Returns false when
+ * storage is blocked: the caller then shows the order page instead.
+ */
+export function openThankYou(token, { replace = false } = {}) {
+  if (!saveUnpaid(unpaidOrders().filter((t) => t !== token))) return false;
+  try {
+    sessionStorage.setItem(THANKS_KEY, token);
+  } catch {
+    return false;
+  }
+  if (replace) location.replace(THANK_YOU_PATH);
+  else location.assign(THANK_YOU_PATH);
+  return true;
+}
+/** The order to thank for, handed out once; null on any other visit to the page. */
+export function takeThankYou() {
+  try {
+    const token = sessionStorage.getItem(THANKS_KEY);
+    sessionStorage.removeItem(THANKS_KEY);
+    return token;
+  } catch {
+    return null;
+  }
+}
 
 /** tel: link for a free-form shop phone number (keeps only digits and +). */
 export const telHref = (phone) => `tel:${phone.replace(/[^\d+]/g, '')}`;

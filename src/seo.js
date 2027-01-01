@@ -176,6 +176,23 @@ function createSeoRouter(config, services) {
     );
   });
 
+  // The customer's thank-you page, which Google Ads counts as a sale. Same page as the
+  // storefront; public/js/main.js shows the new order. Search engines must not list it:
+  // a visitor arriving here from a search would look like a purchase.
+  router.get('/order-confirmed', (_req, res, next) => {
+    let page;
+    try {
+      page = readTemplate();
+    } catch (err) {
+      return next(err);
+    }
+    page = page
+      .replace('</head>', '  <meta name="robots" content="noindex">\n</head>')
+      .replace(/<title>[^<]*<\/title>/, '<title>Thank you for your order | Chickit</title>')
+      .replace(/<!--seo:\w+-->/g, '');
+    res.set({ 'Cache-Control': 'no-cache', 'X-Robots-Tag': 'noindex' }).type('html').send(page);
+  });
+
   router.get(['/', '/index.html'], (req, res, next) => {
     let products = [];
     try {
